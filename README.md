@@ -57,6 +57,15 @@ Use `--health-check` for `/startup`, `/readiness` and `/liveness`. These report 
 
 ## Docker
 
+Release images for Linux AMD64 and ARM64 are published to GitHub Container Registry. Use a fixed version for reproducible deployments. The latest stable release also gets the `latest` tag.
+
+```sh
+docker pull ghcr.io/pentaqilo/azure-sql-proxy:0.0.2
+docker run --rm ghcr.io/pentaqilo/azure-sql-proxy:0.0.2 --version
+```
+
+To build from source and run locally:
+
 ```sh
 docker build -t azure-sql-proxy:local .
 docker run --rm azure-sql-proxy:local --version
@@ -77,7 +86,7 @@ go test -race ./...
 
 The JDBC test requires JDK 21 and `JDBC_JAR` pointing to the Microsoft JDBC driver. See [GitHub Actions](.github/workflows/build.yml) for the pinned download and SHA-256 verification. Tests require no Azure credentials.
 
-Pushes and pull requests run native tests on Linux, Windows and macOS. CI uploads checksummed binaries for Linux and macOS on AMD64 and ARM64, Windows on AMD64, and a multi-platform OCI archive for Linux AMD64 and ARM64. No container registry credentials are required. Pushing a version tag such as `0.0.2` or `v0.1.0` triggers a GitHub Release with GoReleaser, checksums and SBOMs after the builds succeed.
+Pushes and pull requests run native tests on Linux, Windows and macOS. CI uploads checksummed binaries for Linux and macOS on AMD64 and ARM64, Windows on AMD64, and a multi-platform OCI archive for Linux AMD64 and ARM64. Pull request builds do not publish images. Release builds authenticate to GHCR using the workflow token. Pushing a version tag such as `0.0.2` or `v0.1.0` triggers a GitHub Release with GoReleaser, checksums and SBOMs after the builds succeed.
 
 The proxy targets TDS 7.4 and TLS 1.2 with Azure SQL connection policy Proxy. Redirect, MARS, TDS 8 and Strict encryption are unsupported. See [architecture notes](ADR.md).
 
