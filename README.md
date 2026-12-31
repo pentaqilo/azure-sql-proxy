@@ -1,6 +1,6 @@
 # Azure SQL Proxy
 
-A local TCP proxy for Azure SQL Database written in Go. It accepts a SQL client connection over TLS and opens a separate, certificate-verified TLS session to Azure SQL. It can replace local credentials with a Microsoft Entra access token and reach a private endpoint through SOCKS5.
+A local TCP proxy for Azure SQL Database written in Go. It accepts local SQL connections with TLS enabled by default and always verifies TLS on the separate connection to Azure SQL. It can replace local credentials with a Microsoft Entra access token and reach a private endpoint through SOCKS5.
 
 **Experimental.** The integration test uses Microsoft JDBC and a simulated TDS server. Successful authentication and query execution against a live Azure SQL database still need verification. This is an independent project.
 
@@ -26,26 +26,30 @@ Replace the example hostname. Omit `--private-ip` to use normal DNS resolution. 
 
 ### Connect a SQL client
 
-Start the proxy directly. On first launch it generates a local CA, server certificate and key automatically. Subsequent launches reuse them. The startup log shows the CA path, certificate expiry and state directory. In Entra mode it also creates a random password. By default this is the user configuration directory under `azure-sql-proxy`. Set `AZSQL_PROXY_HOME` to choose another private directory.
+On main, start the proxy and choose a local session password at the terminal prompt. Use a separate password from your Azure account. The proxy keeps it in memory. For non-interactive Entra sessions use `AZSQL_PROXY_LOCAL_PASSWORD` or `--local-password-file`. No certificate installation, trust store or state directory is required for the default localhost setup.
 
-| Client setting | Value |
+| DBeaver / Microsoft JDBC setting | Value |
 |---|---|
-| Server | localhost |
+| Server | 127.0.0.1 |
 | Port | 11433 |
-| Database | example-db |
+| Database | Your target database |
 | Authentication | SQL Server Authentication |
 | Username in Entra mode | azure |
-| Password in Entra mode | Contents of the file `password` in the state directory |
-| Encryption | Enabled |
-| Trust server certificate | Disabled |
+| Password in Entra mode | The local session password |
+| encrypt | true |
+| trustServerCertificate | true for the temporary localhost certificate |
 
-Trust the generated `ca.pem` once in each client. The proxy leaves system trust settings unchanged. For JDBC, run the following in the state directory, verify the certificate and configure the driver with the resulting trust store, type PKCS12 and the password you choose.
+By default, the proxy creates a temporary self-signed certificate in memory. With `trustServerCertificate=true` the local connection is encrypted but the client does not verify the proxy identity. Use this only on a trusted local machine. For a verified connection, supply `--tls-cert` and `--tls-key` with a certificate trusted by your client and set `trustServerCertificate=false`. Existing certificates are only loaded when explicitly configured.
+
+### Optional plaintext localhost connection
 
 ```sh
-keytool -importcert -alias azure-sql-proxy -file ca.pem -keystore proxy.p12 -storetype PKCS12
+./azure-sql-proxy example-sql.database.windows.net --port 11433 --local-tls=off
 ```
 
-Keep the listener on loopback. Anyone with the local password can use the configured Azure identity. The proxy forwards the database selected by the client. If the client omits it, the server chooses its default. Use separate password files for different trust boundaries. Protect the state directory and never commit it. Running `cert rotate` replaces the CA and server credentials. Restart the proxy and update client trust afterwards.
+Set `encrypt=false` in the SQL client. No local certificate or TLS handshake is used, even during login. This mode requires a numeric loopback address such as `127.0.0.1` or `::1`. Local credentials, queries and results are exposed to anyone able to capture loopback traffic. Never forward this port. The proxy still validates the Azure SQL certificate and sends the Entra token only over the encrypted upstream connection.
+
+Anyone with the local password can use the configured Azure identity. Use separate password files for separate trust boundaries. Select the database in the SQL client. If the client omits it, the server chooses its default.
 
 ## Common setups
 
@@ -97,12 +101,13 @@ By default, `auto` passes the FQDN to the configured SOCKS5 proxy or uses direct
 | `--auto-entra-authn` | `true` | Authenticate upstream with Entra. Disable to pass through SQL credentials. |
 | `--credential-source` | `default` | Azure Identity credential source for Entra authentication. |
 | `--tenant-id` | `unset` | Tenant ID for credential sources that support tenant selection. |
-| `--local-auth` | `generated` | Local Entra proxy password mode: generated or file. |
+| `--local-auth` | `session` | Prompt for a local password or use AZSQL_PROXY_LOCAL_PASSWORD. Choose file for an existing password file or generated for a persistent random password. |
 | `--local-password-file` | `unset` | Read the local Entra proxy password from this file. Required in file mode. |
+| `--local-tls` | `true` | Encrypt client connections. Off is allowed only on loopback. Azure TLS is always verified. |
 | `--tls-cert` | `unset` | Local TLS certificate chain in PEM format. Supply with --tls-key. |
 | `--tls-key` | `unset` | Local TLS private key in PEM format. Supply with --tls-cert. |
 
-Credential sources are `default` (Azure Identity credential chain), `azure-cli`, `environment`, `managed-identity`, `workload-identity`, `interactive` and `device-code`. Choose `azure-cli` to use the account from `az login` explicitly. Allow a longer connection timeout for interactive sign-in. In Entra mode, local password files must be private. Without custom TLS files, the proxy manages its own certificate.
+Credential sources are `default` (Azure Identity credential chain), `azure-cli`, `environment`, `managed-identity`, `workload-identity`, `interactive` and `device-code`. Choose `azure-cli` to use the account from `az login` explicitly. Allow a longer connection timeout for interactive sign-in. In Entra mode, local password files must be private. For a persistent local CA, explicitly run `cert init`, supply its server.pem and server.key with the TLS flags, and trust its ca.pem in your client. The optional `cert status`, `cert export` and `cert rotate` commands only manage this persistent CA.
 
 ### Configuration and connection limits
 
@@ -136,7 +141,7 @@ HTTP endpoints are disabled unless health checks or metrics are enabled. Health 
 
 Copy [examples/config.yaml](examples/config.yaml) to a private location and use `--config-file path/to/config.yaml`. YAML, JSON and TOML are accepted. Use `server` or `instance-connection-name` for the target. For multiple listeners, supply an `instances` array. Use the parameter names without leading dashes as configuration keys.
 
-Precedence from highest to lowest is CLI, environment, instance settings, global settings and defaults. Prefix flag names with `AZSQL_PROXY_`, uppercase them and replace hyphens with underscores. For example, `AZSQL_PROXY_PRIVATE_IP=off` allows public routing. Files accept native booleans or quoted strings like `"off"`. The version command is CLI-only. Set `AZSQL_PROXY_HOME` separately to change the state directory.
+Precedence from highest to lowest is CLI, environment, instance settings, global settings and defaults. Prefix flag names with `AZSQL_PROXY_`, uppercase them and replace hyphens with underscores. For example, `AZSQL_PROXY_PRIVATE_IP=off` allows public routing. Files accept native booleans or quoted strings like `"off"`. The version command is CLI-only. Persistent modes use the user configuration directory under `azure-sql-proxy`. Set `AZSQL_PROXY_HOME` to override it.
 
 ## Docker
 
@@ -153,13 +158,12 @@ To build from source and run locally:
 docker build -t azure-sql-proxy:local .
 docker run --rm azure-sql-proxy:local --version
 docker run --rm -p 127.0.0.1:11433:11433 \
-  -v proxy-home:/home/nonroot azure-sql-proxy:local \
+  --read-only azure-sql-proxy:local \
   example-sql.database.windows.net --address 0.0.0.0 --port 11433 \
   --auto-entra-authn=off
-docker run --rm -v proxy-home:/home/nonroot azure-sql-proxy:local cert export > ca.pem
 ```
 
-Run the export command in a second terminal after startup. This example uses SQL authentication. The non-root image contains no shell or Azure CLI. Use a logical FQDN and explicit `--remote-ip` for private endpoints in the container. For Entra use a container-compatible credential source such as managed identity and provide a protected local password file. Only expose the container to trusted networks. Container loopback is separate from the host.
+This example uses SQL authentication and local TLS. Plaintext mode cannot bind to the container wildcard address. The non-root image contains no shell or Azure CLI. Use a logical FQDN and explicit `--remote-ip` for private endpoints in the container. For Entra use a container-compatible credential source such as managed identity and provide a protected local password file. Only expose the container to trusted networks. Container loopback is separate from the host.
 
 ## Development and releases
 

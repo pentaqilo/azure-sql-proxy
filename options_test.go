@@ -16,7 +16,7 @@ func TestSwitchForms(t *testing.T) {
 		if !isBool {
 			continue
 		}
-		if initial != (o.name == "auto-entra-authn") {
+		if initial != (o.name == "auto-entra-authn" || o.name == "local-tls") {
 			t.Fatal(o.name, initial)
 		}
 		for _, tc := range []struct {

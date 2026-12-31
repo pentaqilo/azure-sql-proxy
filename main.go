@@ -2,8 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"github.com/pelletier/go-toml/v2"
@@ -16,7 +14,6 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -149,9 +146,6 @@ func setup(s settings) *instance {
 	default:
 		check(fmt.Errorf("invalid dns-mode"))
 	}
-	if s.str("local-auth") != "generated" && !(s.str("local-auth") == "file" && s.str("local-password-file") != "") {
-		check(fmt.Errorf("use generated or file authentication"))
-	}
 	if s.str("socks5-username") != "" && s.str("socks5-password-file") == "" {
 		check(fmt.Errorf("SOCKS5 password file required"))
 	}
@@ -206,26 +200,10 @@ func setup(s settings) *instance {
 		cred, e := credential(s.str("credential-source"), s.str("tenant-id"))
 		check(e)
 		p.auth = &identity{cred: cred}
-		p.password = secret(s.str("local-password-file"))
 	}
-	crt, key := s.str("tls-cert"), s.str("tls-key")
-	managed := crt == "" && key == ""
-	if managed {
-		cert("init")
-		crt, key = dir+"/server.pem", dir+"/server.key"
-	}
-	pair, e := tls.LoadX509KeyPair(crt, key)
-	check(e)
-	if managed {
-		if pair.Leaf == nil {
-			pair.Leaf, e = x509.ParseCertificate(pair.Certificate[0])
-			check(e)
-		}
-		ca := filepath.Join(dir, "ca.pem")
-		check(verifyLocalCertificate(pair, ca))
-		slog.Info("local TLS ready", "ca", ca, "expires", pair.Leaf.NotAfter)
-	}
-	p.local = &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12, MaxVersion: tls.VersionTLS12}
+	var err error
+	p.local, err = localTLS(s.yes("local-tls"), s.str("address"), s.str("tls-cert"), s.str("tls-key"))
+	check(err)
 	return p
 }
 
@@ -250,7 +228,6 @@ func main() {
 		os.Args = os.Args[1:]
 	}
 	rows := configs()
-	state()
 	g := rows[0]
 	opt := &slog.HandlerOptions{}
 	if g.yes("debug-logs") {
@@ -267,6 +244,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	var workers, listeners sync.WaitGroup
+	var sessionPassword string
 	for _, s := range rows {
 		p := setup(s)
 		if doctor || s.yes("run-connection-test") {
@@ -291,9 +269,17 @@ func main() {
 				continue
 			}
 		}
+		if p.auth != nil {
+			var err error
+			p.password, err = localPassword(s, &sessionPassword)
+			check(err)
+		}
 		l, e := net.Listen("tcp", p.address)
 		check(e)
-		slog.Info("listening", "address", l.Addr(), "server", p.host, "state", dir)
+		if p.local == nil {
+			slog.Warn("Local TLS disabled. Credentials and queries are exposed on loopback. Azure TLS remains enabled.")
+		}
+		slog.Info("listening", "address", l.Addr(), "server", p.host, "local_tls", p.local != nil)
 		context.AfterFunc(ctx, func() { l.Close() })
 		listeners.Go(func() {
 			slots := make(chan struct{}, p.limit)

@@ -73,16 +73,32 @@ func (p *instance) serve(c net.Conn) error {
 	if e != nil {
 		return e
 	}
-	if option(b, 1) > 1 {
-		return errors.New("client must enable encryption")
-	}
-	if e = send(c, 4, prelogin(3, false)); e != nil {
-		return e
-	}
-	client, e := handshake(c, p.local, true)
-	if e != nil {
-		tlsErrors.Add(1)
-		return fmt.Errorf("local TLS: %w", e)
+	client := c
+	enc := option(b, 1)
+	if p.local == nil {
+		peer, ok := c.RemoteAddr().(*net.TCPAddr)
+		if !ok || !peer.IP.IsLoopback() {
+			return errors.New("plaintext requires a loopback client")
+		}
+		// ENCRYPT_NOT_SUP avoids even the login-only TLS exchange of ENCRYPT_OFF.
+		if enc != 0 && enc != 2 {
+			return errors.New("local TLS disabled; client must explicitly allow unencrypted TDS")
+		}
+		if e = send(c, 4, prelogin(2, false)); e != nil {
+			return e
+		}
+	} else {
+		if enc > 1 {
+			return errors.New("client must support encryption")
+		}
+		if e = send(c, 4, prelogin(3, false)); e != nil {
+			return e
+		}
+		client, e = handshake(c, p.local, true)
+		if e != nil {
+			tlsErrors.Add(1)
+			return fmt.Errorf("local TLS: %w", e)
+		}
 	}
 	b, e = message(client, 16)
 	if e != nil {

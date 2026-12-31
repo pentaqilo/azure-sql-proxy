@@ -8,3 +8,5 @@ private-ip: true
 # auto-entra-authn: false
 # Optional SQL transport
 # socks5: 127.0.0.1:1080
+# Optional plaintext loopback only. Set encrypt=false in the client.
+# local-tls: false

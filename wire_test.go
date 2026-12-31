@@ -96,23 +96,45 @@ func TestJDBC(t *testing.T) {
 	if jar == "" {
 		t.Skip("set JDBC_JAR")
 	}
-	dir = t.TempDir()
-	cert("init")
-	pair, e := tls.LoadX509KeyPair(dir+"/server.pem", dir+"/server.key")
+	t.Run("plaintext loopback", func(t *testing.T) { jdbcLogin(t, jar, "plaintext") })
+	t.Run("localhost without trust store", func(t *testing.T) { jdbcLogin(t, jar, "temporary") })
+	t.Run("custom verified certificate", func(t *testing.T) { jdbcLogin(t, jar, "verified") })
+}
+func jdbcLogin(t *testing.T, jar string, mode string) {
+	upstream, e := localTLS(true, "127.0.0.1", "", "")
 	if e != nil {
 		t.Fatal(e)
 	}
 	roots := x509.NewCertPool()
-	b, _ := os.ReadFile(dir + "/ca.pem")
-	roots.AppendCertsFromPEM(b)
-	store := dir + "/test.jks"
-	if out, e := exec.Command("keytool", "-importcert", "-noprompt", "-file", dir+"/ca.pem", "-keystore", store, "-storepass", "changeit").CombinedOutput(); e != nil {
-		t.Fatalf("%s", out)
+	roots.AddCert(upstream.Certificates[0].Leaf)
+	var javaArgs []string
+	var crt, key string
+	trust := "true"
+	encrypt := "true"
+	if mode == "plaintext" {
+		encrypt, trust = "false", "false"
+	}
+	if mode == "verified" {
+		old := dir
+		t.Cleanup(func() { dir = old })
+		dir = t.TempDir()
+		cert("init")
+		crt, key = dir+"/server.pem", dir+"/server.key"
+		store := dir + "/test.jks"
+		if out, e := exec.Command("keytool", "-importcert", "-noprompt", "-file", dir+"/ca.pem", "-keystore", store, "-storepass", "changeit").CombinedOutput(); e != nil {
+			t.Fatalf("%s", out)
+		}
+		javaArgs = []string{"-Djavax.net.ssl.trustStore=" + store, "-Djavax.net.ssl.trustStorePassword=changeit"}
+		trust = "false"
+	}
+	local, e := localTLS(mode != "plaintext", "127.0.0.1", crt, key)
+	if e != nil {
+		t.Fatal(e)
 	}
 	front, back := listener(t), listener(t)
-	p := instance{dial: &net.Dialer{}, host: "localhost", target: back.Addr().String(), timeout: 10 * time.Second, local: &tls.Config{Certificates: []tls.Certificate{pair}, MaxVersion: tls.VersionTLS12}, roots: roots, password: "local-test", auth: &identity{cached: azcore.AccessToken{Token: "dummy-token", ExpiresOn: time.Now().Add(time.Hour)}}}
+	p := instance{dial: &net.Dialer{}, host: "localhost", target: back.Addr().String(), timeout: 10 * time.Second, local: local, roots: roots, password: "local-test", auth: &identity{cached: azcore.AccessToken{Token: "dummy-token", ExpiresOn: time.Now().Add(time.Hour)}}}
 	errs := make(chan error, 2)
-	go func() { errs <- fakeSQL(back, p.local) }()
+	go func() { errs <- fakeSQL(back, upstream) }()
 	go func() {
 		c, e := front.Accept()
 		if e == nil {
@@ -121,7 +143,8 @@ func TestJDBC(t *testing.T) {
 		errs <- e
 	}()
 	_, port, _ := net.SplitHostPort(front.Addr().String())
-	out, e := exec.Command("java", "-Djavax.net.ssl.trustStore="+store, "-Djavax.net.ssl.trustStorePassword=changeit", "-cp", jar, "tests/Local.java", port).CombinedOutput()
+	javaArgs = append(javaArgs, "-cp", jar, "tests/Local.java", port, trust, encrypt)
+	out, e := exec.Command("java", javaArgs...).CombinedOutput()
 	t.Log(string(out))
 	if e != nil {
 		t.Error(e)

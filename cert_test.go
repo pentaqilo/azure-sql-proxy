@@ -8,28 +8,48 @@ import (
 )
 
 func TestAutomaticTLS(t *testing.T) {
-	old := dir
-	t.Cleanup(func() { dir = old })
-	t.Setenv("AZSQL_PROXY_HOME", filepath.Join(t.TempDir(), "state"))
-	// Use the ordinary server startup path without connecting to Azure.
-	s := settings{"server": "example-sql.database.windows.net", "address": "127.0.0.1", "port": 11433, "remote-port": 1433, "max-connections": 1, "dns-mode": "auto", "private-ip": false, "connect-timeout": "5s", "idle-timeout": "0s", "local-auth": "generated", "auto-entra-authn": false}
-	state()
+	home := filepath.Join(t.TempDir(), "state")
+	t.Setenv("AZSQL_PROXY_HOME", home)
+	t.Setenv("AZSQL_PROXY_LOCAL_PASSWORD", "local-test")
+	s := settings{"local-tls": true, "server": "example-sql.database.windows.net", "address": "127.0.0.1", "port": 11433, "remote-port": 1433, "max-connections": 1, "dns-mode": "auto", "private-ip": false, "connect-timeout": "5s", "idle-timeout": "0s", "local-auth": "session", "auto-entra-authn": true, "credential-source": "azure-cli"}
 	first := setup(s).local.Certificates[0]
-	if err := first.Leaf.VerifyHostname("localhost"); err != nil {
-		t.Fatal(err)
+	if first.Leaf.IsCA {
+		t.Fatal("expected a leaf only")
 	}
-	state()
+	for _, host := range []string{"localhost", "127.0.0.1", "::1"} {
+		if err := first.Leaf.VerifyHostname(host); err != nil {
+			t.Fatal(err)
+		}
+	}
 	second := setup(s).local.Certificates[0]
-	if !bytes.Equal(first.Certificate[0], second.Certificate[0]) {
-		t.Fatal("restart replaced certificate")
+	if bytes.Equal(first.Certificate[0], second.Certificate[0]) {
+		t.Fatal("reused temporary certificate")
 	}
-	// An explicit key pair must not generate a second CA.
-	s["tls-cert"] = filepath.Join(dir, "server.pem")
-	s["tls-key"] = filepath.Join(dir, "server.key")
-	t.Setenv("AZSQL_PROXY_HOME", filepath.Join(t.TempDir(), "custom"))
-	state()
-	setup(s)
-	if _, err := os.Stat(filepath.Join(dir, "ca.pem")); !os.IsNotExist(err) {
-		t.Fatal("unexpected managed CA with custom TLS", err)
+	var session string
+	if password, err := localPassword(s, &session); err != nil || password != "local-test" {
+		t.Fatal("session authentication failed", err)
+	}
+	if _, err := os.Stat(home); !os.IsNotExist(err) {
+		t.Fatal("unexpected state directory", err)
+	}
+	if _, err := localTLS(true, "127.0.0.1", "cert.pem", ""); err == nil {
+		t.Fatal("accepted incomplete TLS configuration")
+	}
+}
+
+func TestLocalPlaintextRestrictions(t *testing.T) {
+	for _, addr := range []string{"127.0.0.1", "::1"} {
+		cfg, err := localTLS(false, addr, "", "")
+		if err != nil || cfg != nil {
+			t.Fatal(addr, err)
+		}
+	}
+	for _, addr := range []string{"", "0.0.0.0", "::", "192.168.42.17", "example.org"} {
+		if _, err := localTLS(false, addr, "", ""); err == nil {
+			t.Fatal("unsafe plaintext bind", addr)
+		}
+	}
+	if _, err := localTLS(false, "127.0.0.1", "server.pem", "server.key"); err == nil {
+		t.Fatal("ignored TLS configuration")
 	}
 }
