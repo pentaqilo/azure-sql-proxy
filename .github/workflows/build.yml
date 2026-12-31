@@ -110,7 +110,7 @@ jobs:
         run: |
           docker buildx build --platform linux/amd64 --build-arg VERSION="$GITHUB_SHA" --load -t azure-sql-proxy:ci .
           test "$(docker run --rm azure-sql-proxy:ci --version)" = "$GITHUB_SHA"
-          docker run -d --name proxy-check -v proxy-home:/home/nonroot azure-sql-proxy:ci example-sql.database.windows.net
+          docker run -d --name proxy-check -v proxy-home:/home/nonroot azure-sql-proxy:ci example-sql.database.windows.net --auto-entra-authn=off
           trap 'docker rm -f proxy-check' EXIT
           for i in {1..20}; do
             if docker logs proxy-check 2>&1 | grep -q listening; then break; fi

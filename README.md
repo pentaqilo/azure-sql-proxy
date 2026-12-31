@@ -10,17 +10,19 @@ Choose a ZIP or tar.gz archive from the [latest release](https://github.com/pent
 
 ## Build and run
 
+**Defaults on main** — Microsoft Entra authentication is on. Private routing is off unless you pass `--private-ip`. With the published 0.0.2 binaries and image, also pass `--auto-entra-authn` to enable Entra authentication. The new switch syntax below applies to builds from main.
+
 Install Go matching [go.mod](go.mod). For the example below, install Azure CLI and sign in with an identity that has access **inside the database**. Azure resource management roles alone do not grant SQL access.
 
 ```sh
 go build -trimpath -o azure-sql-proxy .
 az login
 ./azure-sql-proxy example-sql.database.windows.net \
-  --port 11433 \
-  --auto-entra-authn --credential-source azure-cli
+  --private-ip --port 11433 \
+  --credential-source azure-cli
 ```
 
-Replace the example hostname. Select the database in your SQL client. On Windows build with `go build -o azure-sql-proxy.exe .` and run `.\azure-sql-proxy.exe` from PowerShell. Use one line for the arguments.
+Replace the example hostname. Omit `--private-ip` to use normal DNS resolution. Select the database in your SQL client. On Windows build with `go build -o azure-sql-proxy.exe .` and run `.\azure-sql-proxy.exe` from PowerShell. Use one line for the arguments.
 
 ### Connect a SQL client
 
@@ -45,19 +47,96 @@ keytool -importcert -alias azure-sql-proxy -file ca.pem -keystore proxy.p12 -sto
 
 Keep the listener on loopback. Anyone with the local password can use the configured Azure identity. The proxy forwards the database selected by the client. If the client omits it, the server chooses its default. Use separate password files for different trust boundaries. Protect the state directory and never commit it. Running `cert rotate` replaces the CA and server credentials. Restart the proxy and update client trust afterwards.
 
-## Routing and authentication
+## Common setups
 
-- For private routing add `--private-ip`. For a logical FQDN the proxy reads the A record in Azure Private DNS via Azure CLI at startup. It expects one visible SQL private DNS zone and one private IPv4 address. Use `--subscription` to choose the subscription. Discovery fails closed.
-- Add `--socks5 127.0.0.1:1080` to route SQL traffic via SOCKS5. The proxy retains the logical FQDN for TLS verification and LOGIN7. Azure CLI and token requests use their own network connections.
-- Supply `--remote-ip` to skip DNS discovery for a logical FQDN. With `--dns-mode local` the local resolver supplies the address. Resource identifiers of the form `subscription:resource-group:server` use Azure CLI for discovery in the specified group.
-- Without `--auto-entra-authn`, use SQL credentials for the remote server. In Entra mode the supported credential source names are `default`, `azure-cli`, `environment`, `managed-identity`, `workload-identity`, `interactive` and `device-code`. Support for individual sources has not been validated in every environment.
-- Run `doctor` before the server argument with the same options to check transport and TLS. In Entra mode it tries to log in to the server default database. This can fail for a user with access only to a specific database. Test that database directly with your SQL client.
+```sh
+# Private endpoint through SOCKS5, with the Azure Identity default credential chain
+./azure-sql-proxy example-sql.database.windows.net --private-ip --socks5 127.0.0.1:1080
 
-## Configuration
+# Default DNS and Entra authentication
+./azure-sql-proxy example-sql.database.windows.net
 
-Copy [examples/config.yaml](examples/config.yaml) to a private location and use `--config-file path/to/config.yaml`. YAML, JSON and TOML are accepted. Flags override environment variables such as `AZSQL_PROXY_PORT`, followed by per-instance settings, global settings and defaults. Multiple positional servers use consecutive ports.
+# SQL username and password over a direct connection using public DNS
+./azure-sql-proxy example-sql.database.windows.net --private-ip off --auto-entra-authn false
 
-Use `--health-check` for `/startup`, `/readiness` and `/liveness`. These report process health. Use `--prometheus` for `/metrics`. The default HTTP listener is 127.0.0.1 on port 9090.
+# Check a known private IP without Azure resource discovery
+./azure-sql-proxy doctor example-sql.database.windows.net --private-ip --remote-ip 192.168.42.17
+```
+
+Specify the logical server FQDN or `subscription:resource-group:server`. With a FQDN and private routing, Azure CLI looks up the A record in Azure Private DNS at startup. The proxy expects one visible SQL private DNS zone and one private IPv4 address. With a resource identifier, Azure CLI discovers the server and its approved endpoint in the specified resource group. A failed private lookup stops startup. SOCKS5 carries SQL traffic only. TLS and LOGIN7 retain the logical hostname.
+
+`doctor` checks transport and TLS. In Entra mode it tries to log in to the server default database. This can fail for a user with access only to a specific database. Test that database directly with your SQL client.
+
+## Parameters
+
+Run `azure-sql-proxy --help` for the CLI reference. Boolean options accept `on`, `off`, `true` and `false` in any letter case. Use either an equals sign or a space. A bare flag enables the option. For example, `--debug-logs`, `--debug-logs=on` and `--debug-logs true` are equivalent. Use `--debug-logs off` to override a setting from a file.
+
+
+### SQL listener and routing
+
+| Parameter | Default | Description |
+|---|---|---|
+| `--address` | `127.0.0.1` | Local SQL listener address. |
+| `--port` | `1433` | First local SQL port. Additional servers use consecutive ports. |
+| `--remote-port` | `1433` | Destination SQL port. |
+| `--private-ip` | `false` | Require a private destination and discover it when no IP is supplied. |
+| `--remote-ip` | `unset` | Dial this IP instead of discovering it. TLS still uses the server FQDN. |
+| `--private-endpoint-id` | `unset` | Select an approved endpoint by resource ID for subscription:group:server. |
+| `--dns-mode` | `auto` | Resolution policy: auto, arm, local or proxy. |
+| `--subscription` | `unset` | Override the Azure CLI subscription for resource or private DNS lookups. |
+| `--socks5` | `unset` | SOCKS5 host:port for SQL traffic. Omit for a direct connection. |
+| `--socks5-username` | `unset` | SOCKS5 username. Requires a password file. |
+| `--socks5-password-file` | `unset` | Path to the SOCKS5 password file. |
+
+By default, `auto` passes the FQDN to the configured SOCKS5 proxy or uses direct DNS. `local` uses the system resolver for FQDNs. `arm` forces Azure discovery. `proxy` requires SOCKS5. With `--private-ip`, the proxy checks the destination IP before connecting through SOCKS5. An explicit `--remote-ip` takes precedence for FQDNs.
+
+### Authentication and certificates
+
+| Parameter | Default | Description |
+|---|---|---|
+| `--auto-entra-authn` | `true` | Authenticate upstream with Entra. Disable to pass through SQL credentials. |
+| `--credential-source` | `default` | Azure Identity credential source for Entra authentication. |
+| `--tenant-id` | `unset` | Tenant ID for credential sources that support tenant selection. |
+| `--local-auth` | `generated` | Local Entra proxy password mode: generated or file. |
+| `--local-password-file` | `unset` | Read the local Entra proxy password from this file. Required in file mode. |
+| `--tls-cert` | `unset` | Local TLS certificate chain in PEM format. Supply with --tls-key. |
+| `--tls-key` | `unset` | Local TLS private key in PEM format. Supply with --tls-cert. |
+
+Credential sources are `default` (Azure Identity credential chain), `azure-cli`, `environment`, `managed-identity`, `workload-identity`, `interactive` and `device-code`. Choose `azure-cli` to use the account from `az login` explicitly. Allow a longer connection timeout for interactive sign-in. In Entra mode, local password files must be private. Without custom TLS files, the proxy manages its own certificate.
+
+### Configuration and connection limits
+
+| Parameter | Default | Description |
+|---|---|---|
+| `--config-file` | `unset` | Path to a YAML, JSON or TOML configuration file. |
+| `--max-connections` | `100` | Maximum simultaneous connections per listener. |
+| `--connect-timeout` | `15s` | Time allowed for connection setup and login. Must be positive. |
+| `--idle-timeout` | `0s` | Close inactive sessions after this duration. Zero disables the timeout. |
+| `--max-sigterm-delay` | `30s` | Maximum wait for sessions to finish after shutdown starts. |
+| `--run-connection-test` | `false` | Check upstream connectivity before listening. In Entra mode also try login. |
+
+Use Go durations such as `500ms`, `30s` or `2m`. Multiple positional servers use consecutive ports. To pin one port, quote the argument, for example `'example-sql.database.windows.net?port=11433'`.
+
+### Logs and monitoring
+
+| Parameter | Default | Description |
+|---|---|---|
+| `--structured-logs` | `false` | Write JSON logs to stderr. |
+| `--debug-logs` | `false` | Include diagnostic logs. |
+| `--quiet` | `false` | Log only errors. Takes precedence over debug logging. |
+| `--health-check` | `false` | Serve /startup, /readiness and /liveness over HTTP. |
+| `--prometheus` | `false` | Serve Prometheus metrics at /metrics. |
+| `--http-address` | `127.0.0.1` | Bind address for the optional HTTP endpoints. |
+| `--http-port` | `9090` | Port shared by health checks and metrics. |
+| `--version` | `false` | Print the version and exit. |
+
+HTTP endpoints are disabled unless health checks or metrics are enabled. Health checks report process status, not database access. Logging, HTTP and shutdown settings apply to the process and use the first instance's effective settings.
+
+### Configuration files and environment variables
+
+Copy [examples/config.yaml](examples/config.yaml) to a private location and use `--config-file path/to/config.yaml`. YAML, JSON and TOML are accepted. Use `server` or `instance-connection-name` for the target. For multiple listeners, supply an `instances` array. Use the parameter names without leading dashes as configuration keys.
+
+Precedence from highest to lowest is CLI, environment, instance settings, global settings and defaults. Prefix flag names with `AZSQL_PROXY_`, uppercase them and replace hyphens with underscores. For example, `AZSQL_PROXY_PRIVATE_IP=off` allows public routing. Files accept native booleans or quoted strings like `"off"`. The version command is CLI-only. Set `AZSQL_PROXY_HOME` separately to change the state directory.
 
 ## Docker
 
@@ -75,7 +154,8 @@ docker build -t azure-sql-proxy:local .
 docker run --rm azure-sql-proxy:local --version
 docker run --rm -p 127.0.0.1:11433:11433 \
   -v proxy-home:/home/nonroot azure-sql-proxy:local \
-  example-sql.database.windows.net --address 0.0.0.0 --port 11433
+  example-sql.database.windows.net --address 0.0.0.0 --port 11433 \
+  --auto-entra-authn=off
 docker run --rm -v proxy-home:/home/nonroot azure-sql-proxy:local cert export > ca.pem
 ```
 

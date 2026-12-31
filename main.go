@@ -41,7 +41,13 @@ func (s settings) num(k string) int {
 	}
 	return v
 }
-func (s settings) yes(k string) bool { v, e := strconv.ParseBool(s.str(k)); check(e); return v }
+func (s settings) yes(k string) bool {
+	v, e := parseSwitch(s.str(k))
+	if e != nil {
+		check(fmt.Errorf("--%s: %w", k, e))
+	}
+	return v
+}
 func (s settings) duration(k string) time.Duration {
 	v, e := time.ParseDuration(s.str(k))
 	check(e)
@@ -51,24 +57,21 @@ func (s settings) duration(k string) time.Duration {
 	return v
 }
 func configs() []settings {
-	for _, k := range strings.Fields("private-ip auto-entra-authn structured-logs quiet debug-logs run-connection-test health-check prometheus version") {
-		flag.Bool(k, false, k)
+	fs := flag.NewFlagSet("azure-sql-proxy", flag.ExitOnError)
+	fs.Usage = func() {
+		fmt.Fprintln(os.Stderr, "Usage: azure-sql-proxy [doctor] [server ...] [flags]\n       azure-sql-proxy cert init|status|export|rotate\nBoolean flags accept on/off or true/false. A bare flag means on.")
+		fs.PrintDefaults()
 	}
-	for _, k := range strings.Fields("config-file address port remote-port remote-ip private-endpoint-id subscription tenant-id socks5 socks5-username socks5-password-file dns-mode credential-source local-auth local-password-file tls-cert tls-key max-connections connect-timeout idle-timeout http-address http-port max-sigterm-delay") {
-		flag.String(k, "", k)
-	}
-	flag.Parse()
-	if flag.Lookup("version").Value.String() == "true" {
+	g := registerOptions(fs)
+	check(fs.Parse(switchArgs(fs, os.Args[1:])))
+	if fs.Lookup("version").Value.String() == "true" {
 		fmt.Println(version)
 		os.Exit(0)
 	}
-	g := settings{"port": 1433, "address": "127.0.0.1", "remote-port": 1433, "credential-source": "default", "connect-timeout": "15s", "idle-timeout": "0s", "max-connections": 100, "http-address": "127.0.0.1", "http-port": 9090, "max-sigterm-delay": "30s", "dns-mode": "auto", "local-auth": "generated"}
-	flag.VisitAll(func(f *flag.Flag) {
-		if f.Value.Type() == "bool" {
-			g[f.Name] = false
-		}
-	})
-	file := flag.Lookup("config-file").Value.String()
+	return mergedConfigs(fs, g)
+}
+func mergedConfigs(fs *flag.FlagSet, g settings) []settings {
+	file := fs.Lookup("config-file").Value.String()
 	if file == "" {
 		file = os.Getenv("AZSQL_PROXY_CONFIG_FILE")
 	}
@@ -91,10 +94,10 @@ func configs() []settings {
 		check(json.Unmarshal(b, &rows))
 		delete(g, "instances")
 	}
-	if flag.NArg() > 0 {
+	if fs.NArg() > 0 {
 		rows = nil
 		delete(g, "instance-connection-name")
-		for _, arg := range flag.Args() {
+		for _, arg := range fs.Args() {
 			name, q, _ := strings.Cut(arg, "?")
 			m, e := url.ParseQuery(q)
 			check(e)
@@ -116,7 +119,7 @@ func configs() []settings {
 		for k, v := range r {
 			s[k] = v
 		}
-		flag.VisitAll(func(f *flag.Flag) {
+		fs.VisitAll(func(f *flag.Flag) {
 			if v, ok := os.LookupEnv("AZSQL_PROXY_" + strings.ToUpper(strings.ReplaceAll(f.Name, "-", "_"))); ok {
 				s[f.Name] = v
 			}
@@ -124,7 +127,7 @@ func configs() []settings {
 				s[f.Name] = f.Value.String()
 			}
 		})
-		if _, ok := r["port"]; !ok || flag.Lookup("port").Changed || os.Getenv("AZSQL_PROXY_PORT") != "" {
+		if _, ok := r["port"]; !ok || fs.Lookup("port").Changed || os.Getenv("AZSQL_PROXY_PORT") != "" {
 			s["port"] = s.num("port") + i
 		}
 		if s.str("instance-connection-name") != "" {

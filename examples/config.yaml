@@ -1,9 +1,10 @@
 # Replace the sample server before use.
 server: example-sql.database.windows.net
-address: 127.0.0.1
 port: 11433
-auto-entra-authn: true
 credential-source: azure-cli
-# Optional for a private endpoint
-# private-ip: true
+# Enable private endpoint discovery for this example. The default is false.
+private-ip: true
+# Entra authentication is enabled by default. For SQL credentials, uncomment:
+# auto-entra-authn: false
+# Optional SQL transport
 # socks5: 127.0.0.1:1080
