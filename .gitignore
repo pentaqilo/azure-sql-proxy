@@ -1,0 +1,28 @@
+# Private deployments, runtime credentials and local test fixtures
+/private/
+/.local/
+/.azure/
+.env
+.env.*
+*.key
+*.pem
+*.p12
+*.pfx
+*.jks
+*.keystore
+password
+*.local.yaml
+*.local.json
+*.local.toml
+
+# Local build products and tool caches
+/.cache/
+/.go/
+/dist/
+/azure-sql-proxy
+*.exe
+*.test
+*.jar
+*.class
+*.out
+.DS_Store

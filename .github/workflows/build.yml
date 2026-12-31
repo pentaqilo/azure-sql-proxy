@@ -1,0 +1,136 @@
+name: Build and test
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+
+jobs:
+  native:
+    name: Test on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Verify modules and run unit tests
+        run: |
+          go mod verify
+          go vet ./...
+          go test ./...
+        shell: bash
+      - name: Exercise local certificate handling
+        shell: bash
+        run: |
+          go build -o proxy.exe .
+          ./proxy.exe --version
+          ./proxy.exe cert init
+          ./proxy.exe cert status
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        if: runner.os == 'Linux'
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: JDBC integration and race detector
+        if: runner.os == 'Linux'
+        run: |
+          curl -fsSL --retry 3 https://repo.maven.apache.org/maven2/com/microsoft/sqlserver/mssql-jdbc/12.10.0.jre11/mssql-jdbc-12.10.0.jre11.jar -o jdbc.jar
+          echo "8b80e2a3d254c26f66d479bc51d2d235f054eeb6e8394260c129bbd7fc7394a7  jdbc.jar" | sha256sum -c -
+          JDBC_JAR=$PWD/jdbc.jar go test -race -count=1 ./...
+
+  binaries:
+    needs: native
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      matrix:
+        os: [linux, darwin, windows]
+        arch: [amd64, arm64]
+        exclude:
+          - os: windows
+            arch: arm64
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Compile and package
+        env:
+          GOOS: ${{ matrix.os }}
+          GOARCH: ${{ matrix.arch }}
+          CGO_ENABLED: '0'
+        run: |
+          name="azure-sql-proxy-$GOOS-$GOARCH"
+          suffix=""
+          if [ "$GOOS" = windows ]; then suffix=.exe; fi
+          mkdir package
+          go build -mod=readonly -trimpath -ldflags="-s -w -X main.version=$GITHUB_SHA" -o "package/azure-sql-proxy$suffix" .
+          cp -R LICENSE README.md ADR.md examples package/
+          tar -czf "$name.tar.gz" -C package .
+          sha256sum "$name.tar.gz" > "$name.sha256"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: azure-sql-proxy-${{ matrix.os }}-${{ matrix.arch }}
+          path: |
+            azure-sql-proxy-*.tar.gz
+            azure-sql-proxy-*.sha256
+          if-no-files-found: error
+
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - name: Build Linux images
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          tags: azure-sql-proxy:ci
+          build-args: VERSION=${{ github.sha }}
+          outputs: type=oci,dest=${{ runner.temp }}/proxy.oci.tar
+      - name: Test native image
+        run: |
+          docker buildx build --platform linux/amd64 --build-arg VERSION="$GITHUB_SHA" --load -t azure-sql-proxy:ci .
+          test "$(docker run --rm azure-sql-proxy:ci --version)" = "$GITHUB_SHA"
+          docker run --rm -v proxy-home:/home/nonroot azure-sql-proxy:ci cert init
+          docker run --rm -v proxy-home:/home/nonroot azure-sql-proxy:ci cert status
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: azure-sql-proxy-oci
+          path: ${{ runner.temp }}/proxy.oci.tar
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [binaries, docker]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - uses: anchore/sbom-action/download-syft@e22c389904149dbc22b58101806040fa8d37a610 # v0
+      - uses: goreleaser/goreleaser-action@e435ccd777264be153ace6237001ef4d979d3a7a # v6
+        with:
+          version: '~> v2'
+          args: release --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

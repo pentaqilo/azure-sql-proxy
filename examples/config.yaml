@@ -1,0 +1,10 @@
+# Replace the sample server and database before use.
+server: example-sql.database.windows.net
+database: example-db
+address: 127.0.0.1
+port: 11433
+auto-entra-authn: true
+credential-source: azure-cli
+# Optional for a private endpoint
+# private-ip: true
+# socks5: 127.0.0.1:1080
