@@ -8,6 +8,7 @@ import (
 	"net"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -28,7 +29,10 @@ func Resolve(ctx context.Context, r Request) (Route, error) {
 	defer cancel()
 	route, err := resolve(r, func(subscription string) azQuery {
 		return func(args ...string) (string, error) {
-			args = append(args, "--only-show-errors", "--output", "tsv")
+			args = append(args, "--only-show-errors")
+			if !slices.Contains(args, "--output") {
+				args = append(args, "--output", "tsv")
+			}
 			if subscription != "" {
 				args = append(args, "--subscription", subscription)
 			}
@@ -93,7 +97,7 @@ func resolve(r Request, query func(string) azQuery) (Route, error) {
 			return Route{}, fmt.Errorf("expected Azure SQL server in requested resource group")
 		}
 		if r.RemoteIP == "" && (r.Private || r.Mode == "arm") {
-			route.IP, err = endpointIP(id, name, r.Endpoint, group, az)
+			route.IP, err = endpointIP(SQL, id, name, r.Endpoint, group, az)
 		}
 		return route, err
 	}
@@ -112,20 +116,24 @@ func resolvePrivate(host, endpoint string, az azQuery) (string, error) {
 	}
 	if endpoint == "" {
 		ip, err := lookupRecord(host, az)
-		if engine != SQL || !errors.Is(err, errNoRecord) {
+		if (engine != SQL && engine != Cosmos) || !errors.Is(err, errNoRecord) {
 			return ip, err
 		}
-		slog.Debug("Trying Azure SQL Private Endpoint discovery", "reason", err)
-	} else if engine != SQL {
-		return "", fmt.Errorf("--private-endpoint-id requires Azure SQL")
+		slog.Debug("Trying Private Endpoint discovery", "engine", engine.Name, "reason", err)
+	} else if engine != SQL && engine != Cosmos {
+		return "", fmt.Errorf("--private-endpoint-id requires Azure SQL or Cosmos DB")
 	}
-	server, err := az("sql", "server", "list", "--query", "[?name=='"+name+"'].id")
+	command := []string{"sql", "server", "list"}
+	if engine == Cosmos {
+		command = []string{"cosmosdb", "list"}
+	}
+	server, err := az(append(command, "--query", "[?name=='"+name+"'].id")...)
 	if err != nil {
-		return "", fmt.Errorf("list Azure SQL servers: %w", err)
+		return "", fmt.Errorf("list %s resources: %w", engine.Name, err)
 	}
 	ids := strings.Fields(server)
 	if len(ids) != 1 {
-		return "", fmt.Errorf("expected one Azure SQL server for %s, found %d; check --subscription or set --remote-ip", host, len(ids))
+		return "", fmt.Errorf("expected one Azure resource for %s, found %d; check --subscription or set --remote-ip", host, len(ids))
 	}
-	return endpointIP(ids[0], name, endpoint, "", az)
+	return endpointIP(engine, ids[0], name, endpoint, "", az)
 }

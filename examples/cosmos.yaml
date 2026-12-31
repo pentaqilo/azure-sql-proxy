@@ -1,0 +1,8 @@
+# Use the same Azure Cosmos DB for NoSQL account URL in your SDK.
+server: example-account.documents.azure.com
+address: 127.0.0.1
+port: 18080
+private-ip: true
+socks5: 127.0.0.1:1055
+# For a known private IP, uncomment to skip Azure CLI discovery.
+# remote-ip: 10.1.2.3

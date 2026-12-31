@@ -35,7 +35,7 @@ Select **SQL Server Authentication**, use your Azure CLI email and **leave the p
 
 Use this example only on a trusted machine. Local traffic is plaintext. The proxy verifies TLS to Azure SQL.
 
-[Downloads](#downloads) · [YAML example](examples/config.yaml) · [Private IP discovery](#how-private-ip-discovery-works) · [Parameters](#parameters)
+[Downloads](#downloads) · [Cosmos DB](#cosmos-db-for-nosql) · [YAML example](examples/config.yaml) · [Private IP discovery](#how-private-ip-discovery-works) · [Parameters](#parameters)
 
 ### Start SOCKS5
 
@@ -57,6 +57,42 @@ flowchart LR
     Proxy -->|"TDS over verified TLS"| SQL["Azure SQL Database"]
 ```
 
+### Cosmos DB for NoSQL
+
+Use [Gateway mode](https://learn.microsoft.com/en-us/azure/cosmos-db/sdk-connection-modes). The bastion needs TCP 443 to the Cosmos DB private endpoint. Start [SOCKS5](#start-socks5), run `az login` separately and replace `example-account` in both snippets.
+
+```sh
+./azure-sql-proxy example-account.documents.azure.com \
+  --private-ip \
+  --socks5 127.0.0.1:1055 \
+  --port 18080
+```
+
+**.NET client** · Install `Microsoft.Azure.Cosmos`, `Newtonsoft.Json` and `Azure.Identity`. The client needs [Cosmos DB data access](https://learn.microsoft.com/en-us/azure/cosmos-db/reference-data-plane-security).
+
+```csharp
+using System.Net;
+using Azure.Identity;
+using Microsoft.Azure.Cosmos;
+
+using var client = new CosmosClient(
+    "https://example-account.documents.azure.com:443/",
+    new AzureCliCredential(),
+    new CosmosClientOptions {
+        ConnectionMode = ConnectionMode.Gateway,
+        WebProxy = new WebProxy("http://127.0.0.1:18080"),
+        LimitToEndpoint = true
+    });
+
+Console.WriteLine((await client.ReadAccountAsync()).Id);
+```
+
+Keep the Azure URL as the SDK endpoint. The loopback URL is an HTTP CONNECT proxy for that exact account on port 443. The SDK handles TLS verification and authentication end to end. Only configure this proxy on the Cosmos client. SQL login and TLS flags are rejected. For containers, the client must share the proxy's loopback network.
+
+- **Scope:** One account endpoint per listener. Direct mode, automatic regional failover and other Cosmos APIs are unsupported. The .NET SDK may probe VM metadata over plain HTTP, which the proxy rejects. Set `COSMOS_DISABLE_IMDS_ACCESS=true` in the local client process to skip that probe.
+- **Discovery:** [Private DNS](https://learn.microsoft.com/en-us/azure/cosmos-db/how-to-configure-private-endpoints) uses `privatelink.documents.azure.com`. If the record is missing, discovery checks approved account endpoints and matches the exact FQDN on the NIC's `Sql` configurations. It never picks the first regional IP. Use `--private-endpoint-id` to select an endpoint, or `--remote-ip` to skip Azure discovery.
+- **Diagnostics:** Add `doctor` before the account hostname to verify routing and the upstream TLS certificate. The SDK account read above checks data access. See the [YAML example](examples/cosmos.yaml).
+
 ### Azure MySQL and PostgreSQL
 
 The proxy recognizes Azure Flexible Server hostnames and forwards each database's native protocol. Configure TLS and credentials in the client. The client's TLS session runs through the proxy to Azure.
@@ -74,7 +110,7 @@ Choose a ZIP or tar.gz archive from the [latest release](https://github.com/pent
 
 ## Build and run
 
-Microsoft Entra authentication is on by default. Use `--private-ip` for private routing. See the [parameter table](#parameters) for all options.
+Azure SQL uses Microsoft Entra authentication by default. Use `--private-ip` for private routing. See the [parameter table](#parameters) for all options.
 
 Install Go matching [go.mod](go.mod). For the example below, install Azure CLI and sign in with an identity that has access **inside the database**. Azure resource management roles alone do not grant SQL access.
 
@@ -159,9 +195,9 @@ For a logical FQDN, `--private-ip` normally works without `--remote-ip`. The pro
 The following order applies to an FQDN with `--private-ip` and the default `--dns-mode auto`.
 
 1. **Explicit address.** `--remote-ip` skips discovery. A public address fails the private IP check.
-2. **Endpoint selection.** For Azure SQL, `--private-endpoint-id` skips DNS and selects an approved endpoint in step 4.
-3. **Private DNS.** Azure CLI lists the engine's private zones in the selected subscription and reads the server's A record. One private IPv4 address completes discovery. Multiple zones, multiple addresses, a public address or a permissions error stop startup. Only Azure SQL continues to step 4 if no zone is visible, the A record is empty, or the record lookup returns exit code 3.
-4. **Azure SQL Private Endpoint.** The proxy finds the logical SQL server by name, lists its approved Private Endpoint connections, and reads the selected endpoint's network interface. It requires one matching endpoint, one interface and one private IPv4 address in the server subscription. For multiple endpoints, choose one with `--private-endpoint-id`.
+2. **Endpoint selection.** For Azure SQL and Cosmos DB, `--private-endpoint-id` skips DNS and selects an approved endpoint in step 4.
+3. **Private DNS.** Azure CLI lists the engine's private zones in the selected subscription and reads the server's A record. One private IPv4 address completes discovery. Multiple zones, multiple addresses, a public address or a permissions error stop startup. Azure SQL and Cosmos DB continue to step 4 if no zone is visible, the A record is empty, or the record lookup returns exit code 3.
+4. **Private Endpoint.** The proxy finds the SQL server or Cosmos DB account by name, lists its approved Private Endpoint connections, and reads the selected endpoint's network interface. It requires one matching endpoint, one interface and one matching private IPv4 address in the resource subscription. For multiple endpoints, choose one with `--private-endpoint-id`.
 5. **Connection.** The proxy dials the validated address directly or sends it to SOCKS5. The SOCKS5 flag routes database traffic only. Azure CLI discovery and Entra token acquisition run locally. Failed private discovery never retries with a public destination.
 
 | Input or option | Effect |
@@ -216,11 +252,11 @@ For MySQL and PostgreSQL, the proxy forwards the native login unchanged. If a da
 
 Pass one or more server names as positional arguments. Use `--help` to print the CLI reference. Boolean flags accept `on`, `off`, `true` and `false`. A bare flag enables the option. For example, `--private-ip`, `--private-ip=on` and `--private-ip true` are equivalent. Use `--private-ip off` to override a configuration file.
 
-An `unset` default means the proxy has no explicit value for that option. The port defaults in the table are for Azure SQL. MySQL uses 3306 and PostgreSQL uses 5432.
+An `unset` default means the proxy has no explicit value for that option. The port defaults in the table are for Azure SQL. MySQL uses 3306 and PostgreSQL uses 5432. Cosmos DB listens on 18080 and connects to 443.
 
 | Parameter | Description | Default value |
 |---|---|---|
-| `--address` | Local SQL listener address. | `127.0.0.1` |
+| `--address` | Local listener address. Cosmos DB requires loopback. | `127.0.0.1` |
 | `--auto-entra-authn` | Authenticate upstream with Entra. Disable to pass through SQL credentials. | `true` |
 | `--config-file` | Path to a YAML, JSON or TOML configuration file. | `unset` |
 | `--connect-timeout` | Time allowed for connection setup and login. Must be positive. | `15s` |
@@ -237,17 +273,17 @@ An `unset` default means the proxy has no explicit value for that option. The po
 | `--local-tls` | Encrypt client connections. Off is allowed only on loopback. Azure TLS is always verified. | `true` |
 | `--max-connections` | Maximum simultaneous connections per listener. | `100` |
 | `--max-sigterm-delay` | Maximum wait for sessions to finish after shutdown starts. | `30s` |
-| `--port` | First local SQL port. Additional servers use consecutive ports. | `1433` |
-| `--private-endpoint-id` | Select an approved Azure SQL endpoint by resource ID, bypassing DNS with --private-ip. | `unset` |
+| `--port` | First local listener port. Additional servers use consecutive ports. | `1433` |
+| `--private-endpoint-id` | Select an approved Azure SQL or Cosmos DB endpoint by resource ID, bypassing DNS with --private-ip. | `unset` |
 | `--private-ip` | Automatically discover the private destination unless `--remote-ip` is set. Reject public IPs. | `false` |
 | `--prometheus` | Serve Prometheus metrics at /metrics. | `false` |
 | `--quiet` | Log only errors. Takes precedence over debug logging. | `false` |
 | `--remote-ip` | Optional IP override. With a FQDN, skip discovery and keep the hostname for TLS. | `unset` |
-| `--remote-port` | Destination SQL port. | `1433` |
+| `--remote-port` | Destination port. Cosmos DB requires 443. | `1433` |
 | `--run-connection-test` | Check upstream connectivity before listening. In Entra mode also try login. | `false` |
 | `--socks5-password-file` | Path to the SOCKS5 password file. | `unset` |
 | `--socks5-username` | SOCKS5 username. Requires a password file. | `unset` |
-| `--socks5` | SOCKS5 host:port for SQL traffic. Omit for a direct connection. | `unset` |
+| `--socks5` | SOCKS5 host:port for database traffic. Omit for a direct connection. | `unset` |
 | `--status-api` | Serve read-only JSON status at `GET /v1/status` on loopback. | `false` |
 | `--structured-logs` | Write JSON logs to stderr. | `false` |
 | `--subscription` | Override the Azure CLI subscription for resource or private DNS lookups. | `unset` |
@@ -304,6 +340,14 @@ go test -race ./...
 ```
 
 The JDBC test requires JDK 21 and `JDBC_JAR` pointing to the Microsoft JDBC driver. See [GitHub Actions](.github/workflows/build.yml) for the pinned download and SHA-256 verification. The default suite runs without Azure credentials.
+
+To test the Microsoft Cosmos DB .NET SDK through a local SOCKS5 fixture and simulated HTTPS server, use .NET 8 and run the following commands. The test uses synthetic credentials and pins the fixture certificate.
+
+```sh
+dotnet build tests/cosmos --artifacts-path "$PWD/.cache/cosmos"
+COSMOS_TEST_DLL="$PWD/.cache/cosmos/bin/CosmosSmoke/debug/CosmosSmoke.dll" \
+  go test -count=1 -v -run '^TestCosmosGateway$' ./internal/proxy
+```
 
 To test a live Azure SQL server, use an account with access to the default database and a direct network route to port 1433. This opt-in test verifies TLS and performs an Entra login through the default credential chain. It runs no SQL statements.
 

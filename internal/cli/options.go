@@ -15,15 +15,15 @@ type cliOption struct {
 }
 
 var options = []cliOption{
-	{"address", "127.0.0.1", "Local SQL listener address."},
-	{"port", "1433", "First local SQL port. Additional servers use consecutive ports."},
-	{"remote-port", "1433", "Destination SQL port."},
+	{"address", "127.0.0.1", "Local listener address. Cosmos DB requires loopback."},
+	{"port", "1433", "First local listener port. Additional servers use consecutive ports."},
+	{"remote-port", "1433", "Destination port. Cosmos DB requires 443."},
 	{"private-ip", false, "Require a private destination and discover it when no IP is supplied."},
 	{"remote-ip", "", "Dial this IP instead of discovering it. TLS still uses the server FQDN."},
-	{"private-endpoint-id", "", "Select an approved Azure SQL endpoint by resource ID, bypassing DNS with --private-ip."},
+	{"private-endpoint-id", "", "Select an approved Azure SQL or Cosmos DB endpoint by resource ID, bypassing DNS with --private-ip."},
 	{"dns-mode", "auto", "Resolution policy: auto, arm, local or proxy."},
 	{"subscription", "", "Override the Azure CLI subscription for resource or private DNS lookups."},
-	{"socks5", "", "SOCKS5 host:port for SQL traffic. Omit for a direct connection."},
+	{"socks5", "", "SOCKS5 host:port for database traffic. Omit for a direct connection."},
 	{"socks5-username", "", "SOCKS5 username. Requires a password file."},
 	{"socks5-password-file", "", "Path to the SOCKS5 password file."},
 	{"auto-entra-authn", true, "Authenticate upstream with Entra. Disable to pass through SQL credentials."},

@@ -111,7 +111,7 @@ func TestPrivateDNSStops(t *testing.T) {
 }
 
 func TestEngineZones(t *testing.T) {
-	for _, engine := range []Engine{SQL, MySQL, Postgres} {
+	for _, engine := range []Engine{SQL, MySQL, Postgres, Cosmos} {
 		host := "sample." + engine.Suffix
 		ip, err := lookupRecord(host, func(args ...string) (string, error) {
 			joined := strings.Join(args, " ")

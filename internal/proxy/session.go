@@ -14,6 +14,7 @@ import (
 	"golang.org/x/net/proxy"
 
 	"azure-sql-proxy/internal/azure/discovery"
+	"azure-sql-proxy/internal/gateway"
 	"azure-sql-proxy/internal/metrics"
 	"azure-sql-proxy/internal/tds"
 	"azure-sql-proxy/internal/transport"
@@ -39,7 +40,7 @@ type TokenProvider interface {
 }
 
 func (p *Instance) dialUpstream(ctx context.Context) (net.Conn, error) {
-	return transport.Dial(ctx, p.Dial, p.Target, p.SocksAddress, p.Engine != discovery.SQL)
+	return transport.Dial(ctx, p.Dial, p.Target, p.SocksAddress, p.Engine.Protocol == discovery.Stream)
 }
 
 func (p *Instance) upstream(ctx context.Context) (*tls.Conn, bool, error) {
@@ -80,7 +81,16 @@ func (p *Instance) serve(c net.Conn) error {
 	defer func() { metrics.DurationNS.Add(time.Since(start).Nanoseconds()) }()
 	ctx, cancel := context.WithTimeout(context.Background(), p.Timeout)
 	defer cancel()
-	if p.Engine == discovery.MySQL || p.Engine == discovery.Postgres {
+	switch p.Engine.Protocol {
+	case discovery.Gateway:
+		return gateway.Serve(ctx, c, p.Host, func(ctx context.Context) (net.Conn, error) {
+			remote, err := p.dialUpstream(ctx)
+			if err == nil {
+				metrics.LatencyNS.Add(time.Since(start).Nanoseconds())
+			}
+			return remote, err
+		}, p.Idle)
+	case discovery.Stream:
 		remote, err := p.dialUpstream(ctx)
 		if err != nil {
 			return err

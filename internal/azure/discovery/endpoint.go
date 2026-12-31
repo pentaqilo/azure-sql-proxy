@@ -6,14 +6,18 @@ import (
 	"strings"
 )
 
-func endpointIP(server, name, endpoint, group string, az azQuery) (string, error) {
-	serverID := strings.Split(server, "/")
-	if len(serverID) != 9 || !strings.EqualFold(serverID[8], name) || !strings.EqualFold(serverID[6], "Microsoft.Sql") || !strings.EqualFold(serverID[7], "servers") {
-		return "", fmt.Errorf("unexpected Azure SQL resource ID")
+func endpointIP(engine Engine, server, name, endpoint, group string, az azQuery) (string, error) {
+	resourceType := "Microsoft.Sql/servers"
+	if engine == Cosmos {
+		resourceType = "Microsoft.DocumentDB/databaseAccounts"
 	}
-	approved, err := az("network", "private-endpoint-connection", "list", "--resource-group", serverID[4], "--name", name, "--type", "Microsoft.Sql/servers", "--query", "[?properties.privateLinkServiceConnectionState.status=='Approved'].properties.privateEndpoint.id")
+	serverID := strings.Split(server, "/")
+	if len(serverID) != 9 || !strings.EqualFold(serverID[8], name) || !strings.EqualFold(serverID[6]+"/"+serverID[7], resourceType) {
+		return "", fmt.Errorf("unexpected %s resource ID", resourceType)
+	}
+	approved, err := az("network", "private-endpoint-connection", "list", "--resource-group", serverID[4], "--name", name, "--type", resourceType, "--query", "[?properties.privateLinkServiceConnectionState.status=='Approved'].properties.privateEndpoint.id")
 	if err != nil {
-		return "", fmt.Errorf("read Azure SQL endpoint connections: %w", err)
+		return "", fmt.Errorf("read approved endpoint connections: %w", err)
 	}
 	var selected string
 	for _, id := range strings.Fields(approved) {
@@ -36,7 +40,11 @@ func endpointIP(server, name, endpoint, group string, az azQuery) (string, error
 		if (group != "" && !inGroup(id, group)) || len(parts) != 9 || !strings.EqualFold(parts[2], serverID[2]) || !strings.EqualFold(parts[6], "Microsoft.Network") || !strings.EqualFold(parts[7], kind) || parts[4] == "" || parts[8] == "" {
 			return "", fmt.Errorf("expected a %s resource in the server subscription", kind)
 		}
-		result, err := az("network", cmd, "show", "--resource-group", parts[4], "--name", parts[8], "--query", query)
+		args := []string{"network", cmd, "show", "--resource-group", parts[4], "--name", parts[8]}
+		if engine == Cosmos && cmd == "nic" {
+			return cosmosAddress(az, args, name+"."+engine.Suffix)
+		}
+		result, err := az(append(args, "--query", query)...)
 		if err != nil {
 			return "", fmt.Errorf("read %s: %w", kind, err)
 		}

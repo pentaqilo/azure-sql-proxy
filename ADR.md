@@ -19,6 +19,7 @@ The module root remains the build target for Go, Docker and GoReleaser. Tests li
 | `internal/azure/discovery` | Resolve a typed request into a logical host, engine and optional IP. Check Private DNS, endpoint approval and resource scope. |
 | `internal/azure/identity` | Construct non-interactive Azure credentials, cache database tokens and refresh them on demand. |
 | `internal/proxy` | Accept clients, enforce connection and login limits, run connection checks and coordinate native and Azure SQL sessions. |
+| `internal/gateway` | Accept bounded HTTP CONNECT requests for the configured Cosmos DB account on port 443 and relay the SDK TLS stream. |
 | `internal/transport` | Dial directly or through SOCKS5 and relay streams with idle timeouts and TCP half-close support. |
 | `internal/tds` | Encode and parse TDS frames, TLS negotiation, LOGIN7 and FEDAUTH responses. |
 | `internal/localtls` | Generate temporary and persistent certificates and load local TLS settings. |
@@ -29,7 +30,7 @@ The module root remains the build target for Go, Docker and GoReleaser. Tests li
 
 The CLI assembles each listener. Discovery returns a route before a session starts. The session uses the logical hostname for TLS and the resolved address for transport. A typed request keeps CLI flag names and configuration files out of discovery. Its query function lets tests simulate Azure responses without credentials.
 
-The proxy consumes a one-method `TokenProvider` interface and a context-aware dialer. The Azure identity package implements token acquisition. JDBC tests provide a fake token and a simulated upstream. MySQL and PostgreSQL use the same transport and bypass TDS. Status handlers take a listener snapshot and read counters without accessing credentials.
+The proxy consumes a one-method `TokenProvider` interface and a context-aware dialer. The Azure identity package implements token acquisition. JDBC tests provide a fake token and a simulated upstream. MySQL and PostgreSQL use the same transport and bypass TDS. Cosmos DB for NoSQL uses a fixed CONNECT target. The SDK keeps the original hostname and owns authentication. The proxy uses its own verified TLS handshake only for diagnostics. Status handlers take a listener snapshot and read counters without accessing credentials.
 
 ### Verification
 

@@ -109,6 +109,9 @@ func Run(version string) {
 			slog.Warn("Local TLS disabled. Credentials and queries are exposed on loopback. Azure TLS remains enabled.")
 		}
 		slog.Info("listening", "address", l.Addr(), "server", p.Host, "engine", p.Engine.Name)
+		if p.Engine.Protocol == discovery.Gateway {
+			slog.Info("Cosmos DB for NoSQL", "mode", "gateway", "authentication", "client", "proxy", "http://"+l.Addr().String(), "endpoint", "https://"+p.Host)
+		}
 		if p.Passwordless {
 			slog.Warn("Passwordless Entra listener. Local processes can use the proxy identity.", "address", l.Addr())
 		}

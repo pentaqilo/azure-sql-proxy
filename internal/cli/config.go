@@ -69,7 +69,13 @@ func configs(version string) []settings {
 func mergedConfigs(fs *flag.FlagSet, g settings) []settings {
 	delete(g, "port")
 	delete(g, "remote-port")
-	delete(g, "local-auth") // Resolve per listener after merging credentials.
+	// Preserve the distinction between defaults and explicitly supplied SQL
+	// flags until we know the engine for each listener.
+	sqlDefaults := settings{}
+	for _, key := range sqlOptions {
+		sqlDefaults[key] = g[key]
+		delete(g, key)
+	}
 	file := fs.Lookup("config-file").Value.String()
 	if file == "" {
 		file = os.Getenv("AZSQL_PROXY_CONFIG_FILE")
@@ -134,15 +140,24 @@ func mergedConfigs(fs *flag.FlagSet, g settings) []settings {
 		if err != nil {
 			engine = discovery.SQL
 		}
-		if _, explicit := s["local-auth"]; !explicit {
-			s["local-auth"] = defaultLocalAuth(s, engine == discovery.SQL && s.yes("auto-entra-authn"))
+		if engine == discovery.Cosmos {
+			check(validateGateway(s))
+		} else {
+			for key, value := range sqlDefaults {
+				if _, explicit := s[key]; !explicit && key != "local-auth" {
+					s[key] = value
+				}
+			}
+			if _, explicit := s["local-auth"]; !explicit {
+				s["local-auth"] = defaultLocalAuth(s, engine == discovery.SQL && s.yes("auto-entra-authn"))
+			}
 		}
 		if _, ok := s["remote-port"]; !ok {
 			s["remote-port"] = engine.Port
 		}
 		if _, ok := s["port"]; !ok {
-			s["port"] = engine.Port + defaultPorts[engine.Port]
-			defaultPorts[engine.Port]++
+			s["port"] = engine.LocalPort + defaultPorts[engine.LocalPort]
+			defaultPorts[engine.LocalPort]++
 		} else if _, ok := r["port"]; !ok || fs.Lookup("port").Changed || os.Getenv("AZSQL_PROXY_PORT") != "" {
 			s["port"] = s.num("port") + i
 		}

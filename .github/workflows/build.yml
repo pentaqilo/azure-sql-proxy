@@ -41,6 +41,11 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+      - name: Cosmos DB Gateway and .NET SDK integration
+        if: runner.os == 'Linux'
+        run: |
+          dotnet build tests/cosmos --artifacts-path "$RUNNER_TEMP/cosmos"
+          COSMOS_TEST_DLL="$RUNNER_TEMP/cosmos/bin/CosmosSmoke/debug/CosmosSmoke.dll" go test -count=1 -race -v -run '^TestCosmosGateway$' ./internal/proxy
       - name: JDBC integration and race detector
         if: runner.os == 'Linux'
         run: |
