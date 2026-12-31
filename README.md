@@ -6,7 +6,9 @@ flowchart LR
     subgraph Cloud["Azure cloud"]
         Bastion["SSH bastion"] -->|"Same VNet"| DB["Azure SQL<br/>Private Endpoint"]
     end
-    Proxy -->|"SOCKS5"| Bastion
+    Proxy ---|"SOCKS5"| Access["│"]
+    Access -->|"Tailscale / VPN / SSH<br/>Optional IP allowlist"| Bastion
+    style Access fill:transparent,stroke:none,color:#5396cf,font-size:48px
     style Cloud fill:transparent,stroke:#5396cf,stroke-width:2px,stroke-dasharray:2 4
 ```
 
