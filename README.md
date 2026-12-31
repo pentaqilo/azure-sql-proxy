@@ -1,8 +1,56 @@
 # Azure SQL Proxy
 
-A local TCP proxy for Azure SQL Database written in Go. It accepts local SQL connections with TLS enabled by default and always verifies TLS on the separate connection to Azure SQL. It can replace local credentials with a Microsoft Entra access token and reach a private endpoint through SOCKS5.
+A local proxy for Azure SQL Database, Azure Database for MySQL and Azure Database for PostgreSQL. In Azure SQL mode it accepts local connections with TLS enabled by default and verifies TLS separately on the Azure connection. MySQL and PostgreSQL clients negotiate TLS directly with Azure through the proxy. It can replace local credentials with a Microsoft Entra access token and reach a private endpoint through SOCKS5.
 
-**Experimental.** The integration test uses Microsoft JDBC and a simulated TDS server. Successful authentication and query execution against a live Azure SQL database still need verification. This is an independent project.
+**Experimental.** The integration test uses Microsoft JDBC and a simulated TDS server. Local tests cover the relay and TLS negotiation. Live Azure database authentication and query execution still need verification. This is an independent project.
+
+## Connection paths
+
+### Direct Azure SQL connection
+
+Run the proxy on the same machine as your SQL client. The proxy uses its own TLS connection to Azure SQL and can authenticate upstream with Microsoft Entra.
+
+```mermaid
+flowchart LR
+    Client["SQL client"] -->|"TDS over local TLS by default"| Proxy["azure-sql-proxy on localhost"]
+    Proxy -->|"TDS over verified TLS"| SQL["Azure SQL Database"]
+```
+
+### Private Azure SQL through an SSH bastion
+
+An SSH dynamic forward opens a SOCKS5 listener on your machine. The proxy connects to that listener, and the bastion connects to the private endpoint. The bastion needs a route to the private endpoint. Azure SQL TLS runs from the proxy to the database through the tunnel.
+
+```mermaid
+flowchart LR
+    Client["SQL client"] -->|"Local TDS connection"| Proxy["azure-sql-proxy"]
+    Proxy -->|"SOCKS5 CONNECT"| SOCKS["127.0.0.1:1080"]
+    SOCKS -->|"SSH tunnel"| Bastion["SSH bastion with VNet access"]
+    Bastion -->|"TCP 1433"| SQL["Azure SQL private endpoint"]
+```
+
+In one terminal, open the SSH dynamic forward. Replace the bastion user and hostname with your own.
+
+```sh
+ssh -N -D 127.0.0.1:1080 user@bastion.example.com
+```
+
+In another terminal, pass the SOCKS5 address to the proxy.
+
+```sh
+./azure-sql-proxy example-sql.database.windows.net \
+  --private-ip --socks5 127.0.0.1:1080 --port 11433
+```
+
+### Azure MySQL and PostgreSQL
+
+The proxy recognizes Azure Flexible Server hostnames and forwards each database's native protocol. Configure TLS and credentials in the client. The client's TLS session runs through the proxy to Azure.
+
+```mermaid
+flowchart LR
+    Client["MySQL or PostgreSQL client"] -->|"Native protocol to localhost"| Proxy["azure-sql-proxy"]
+    Proxy -->|"Direct TCP or SOCKS5"| Server["Azure Flexible Server"]
+    Client -.->|"End-to-end TLS using the Azure hostname"| Server
+```
 
 ## Downloads
 
@@ -82,11 +130,36 @@ With `subscription:resource-group:server` instead of a FQDN, Azure CLI looks up 
 
 `doctor` checks transport and TLS. In Entra mode it tries to log in to the server default database. This can fail for a user with access only to a specific database. Test that database directly with your SQL client.
 
+### MySQL and PostgreSQL clients
+
+```sh
+./azure-sql-proxy example-mysql.mysql.database.azure.com --port 13306
+./azure-sql-proxy example-postgres.postgres.database.azure.com --port 15432
+```
+
+The default local and remote ports are 3306 for MySQL and 5432 for PostgreSQL. Azure SQL defaults to 1433. For Private Link, add `--private-ip`. For VNet integration with custom DNS, use `--dns-mode local --private-ip` or supply `--remote-ip`. MySQL and PostgreSQL require a logical FQDN. The `subscription:resource-group:server` shortcut applies to Azure SQL.
+
+For PostgreSQL, `hostaddr` chooses the local dial address while `host` supplies the Azure certificate name.
+
+```sh
+psql "host=example-postgres.postgres.database.azure.com hostaddr=127.0.0.1 port=15432 dbname=example user=example sslmode=verify-full sslrootcert=/path/to/azure-root.pem"
+```
+
+For MySQL, use a driver that supports a separate TLS name and dial address, or map the logical Azure hostname to loopback in the client's hosts file. With a hosts mapping, supply `--remote-ip`, `--private-ip` with Azure Private DNS discovery, or a SOCKS5 server that resolves the original hostname when starting the proxy. This keeps the upstream connection from resolving back to the local listener.
+
+```sh
+mysql --protocol=TCP --host=example-mysql.mysql.database.azure.com \
+  --port=13306 --user=example --password \
+  --ssl-mode=VERIFY_IDENTITY --ssl-ca=/path/to/azure-root.pem
+```
+
+The native client manages authentication, including Entra tokens where supported. See the [PostgreSQL connection parameters](https://www.postgresql.org/docs/current/libpq-connect.html), [MySQL TLS connection options](https://dev.mysql.com/doc/refman/8.0/en/connection-options.html) and [Azure Private Link DNS zones](https://learn.microsoft.com/en-us/azure/private-link/private-endpoint-dns). The proxy's Entra, local password and local TLS options apply to Azure SQL only. In native mode `doctor` checks TCP reachability and local port availability. Use the native client to check certificate validation and database access.
+
 ## Parameters
 
 Pass one or more server names as positional arguments. Use `--help` to print the CLI reference. Boolean flags accept `on`, `off`, `true` and `false`. A bare flag enables the option. For example, `--private-ip`, `--private-ip=on` and `--private-ip true` are equivalent. Use `--private-ip off` to override a configuration file.
 
-An `unset` default means the proxy has no explicit value for that option.
+An `unset` default means the proxy has no explicit value for that option. The port defaults in the table are for Azure SQL. MySQL uses 3306 and PostgreSQL uses 5432.
 
 | Parameter | Description | Default value |
 |---|---|---|
@@ -117,6 +190,7 @@ An `unset` default means the proxy has no explicit value for that option.
 | `--socks5-password-file` | Path to the SOCKS5 password file. | `unset` |
 | `--socks5-username` | SOCKS5 username. Requires a password file. | `unset` |
 | `--socks5` | SOCKS5 host:port for SQL traffic. Omit for a direct connection. | `unset` |
+| `--status-api` | Serve read-only JSON status at `GET /v1/status` on loopback. | `false` |
 | `--structured-logs` | Write JSON logs to stderr. | `false` |
 | `--subscription` | Override the Azure CLI subscription for resource or private DNS lookups. | `unset` |
 | `--tenant-id` | Tenant ID for credential sources that support tenant selection. | `unset` |
@@ -132,7 +206,7 @@ Credential sources are `default` (Azure Identity credential chain), `azure-cli`,
 
 Use Go durations such as `500ms`, `30s` or `2m`. Multiple positional servers use consecutive ports. To pin one port, quote the argument, for example `'example-sql.database.windows.net?port=11433'`.
 
-HTTP endpoints are disabled unless health checks or metrics are enabled. Health checks report process status, not database access. Logging, HTTP and shutdown settings apply to the process and use the first instance's effective settings.
+HTTP endpoints are disabled by default. Enable `--status-api=on` to see listener addresses, database engines and aggregate connection counts at `http://127.0.0.1:9090/v1/status`. Health checks report process status, not database access. Logging, HTTP and shutdown settings apply to the process and use the first instance's effective settings.
 
 ### Configuration files and environment variables
 
@@ -145,8 +219,8 @@ Precedence from highest to lowest is CLI, environment, instance settings, global
 Release images for Linux AMD64 and ARM64 are published to GitHub Container Registry. Use a fixed version for reproducible deployments. The latest stable release also gets the `latest` tag.
 
 ```sh
-docker pull ghcr.io/pentaqilo/azure-sql-proxy:0.1.0
-docker run --rm ghcr.io/pentaqilo/azure-sql-proxy:0.1.0 --version
+docker pull ghcr.io/pentaqilo/azure-sql-proxy:0.2.0
+docker run --rm ghcr.io/pentaqilo/azure-sql-proxy:0.2.0 --version
 ```
 
 To build from source and run locally:
@@ -164,6 +238,8 @@ This example uses SQL authentication and local TLS. Plaintext mode cannot bind t
 
 ## Development
 
+See the [repository structure and migration plan](ADR.md#recommended-repository-structure) for package boundaries and acceptance tests.
+
 ```sh
 go vet ./...
 go test -race ./...
@@ -171,7 +247,7 @@ go test -race ./...
 
 The JDBC test requires JDK 21 and `JDBC_JAR` pointing to the Microsoft JDBC driver. See [GitHub Actions](.github/workflows/build.yml) for the pinned download and SHA-256 verification. Tests require no Azure credentials.
 
-The proxy targets TDS 7.4 and TLS 1.2 with Azure SQL connection policy Proxy. Redirect, MARS, TDS 8 and Strict encryption are unsupported. See [architecture notes](ADR.md).
+Azure SQL mode targets TDS 7.4 and TLS 1.2 with Azure SQL connection policy Proxy. Redirect, MARS, TDS 8 and Strict encryption are unsupported. See [architecture notes](ADR.md).
 
 ## License
 

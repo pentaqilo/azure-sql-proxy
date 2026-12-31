@@ -15,11 +15,13 @@ import (
 )
 
 type instance struct {
+	engine                          databaseEngine
 	host, target, address, password string
 	timeout, idle                   time.Duration
 	local                           *tls.Config
 	roots                           *x509.CertPool
 	dial                            proxy.ContextDialer
+	socksAddress                    string
 	auth                            *identity
 	limit                           int
 }
@@ -27,12 +29,38 @@ type instance struct {
 var active, total, failed, sent, received atomic.Int64
 var durationNS, latencyNS, refreshes, refreshErrors, socksErrors, tlsErrors atomic.Int64
 
-func (p *instance) upstream(ctx context.Context) (*tls.Conn, bool, error) {
-	c, e := p.dial.DialContext(ctx, "tcp", p.target)
+func (p *instance) dialUpstream(ctx context.Context) (net.Conn, error) {
+	var c net.Conn
+	var e error
+	if p.socksAddress != "" && p.engine != azureSQL {
+		// Keep the underlying TCP socket so the relay can propagate half-closes.
+		tunnel, ok := p.dial.(interface {
+			DialWithConn(context.Context, net.Conn, string, string) (net.Addr, error)
+		})
+		if !ok {
+			return nil, errors.New("SOCKS5 dialer cannot reuse a TCP connection")
+		}
+		var direct net.Dialer
+		c, e = direct.DialContext(ctx, "tcp", p.socksAddress)
+		if e == nil {
+			if _, e = tunnel.DialWithConn(ctx, c, "tcp", p.target); e != nil {
+				c.Close()
+			}
+		}
+	} else {
+		c, e = p.dial.DialContext(ctx, "tcp", p.target)
+	}
 	if e != nil {
 		if _, direct := p.dial.(*net.Dialer); !direct {
 			socksErrors.Add(1)
 		}
+		return nil, e
+	}
+	return c, nil
+}
+func (p *instance) upstream(ctx context.Context) (*tls.Conn, bool, error) {
+	c, e := p.dialUpstream(ctx)
+	if e != nil {
 		return nil, false, e
 	}
 	ok := false
@@ -67,6 +95,15 @@ func (p *instance) serve(c net.Conn) error {
 	defer func() { durationNS.Add(time.Since(start).Nanoseconds()) }()
 	ctx, cancel := context.WithTimeout(context.Background(), p.timeout)
 	defer cancel()
+	if p.engine == azureMySQL || p.engine == azurePostgres {
+		remote, err := p.dialUpstream(ctx)
+		if err != nil {
+			return err
+		}
+		defer remote.Close()
+		latencyNS.Add(time.Since(start).Nanoseconds())
+		return p.relay(c, remote, true)
+	}
 	deadline, _ := ctx.Deadline()
 	c.SetDeadline(deadline)
 	b, e := message(c, 18)
@@ -153,25 +190,35 @@ func (p *instance) serve(c net.Conn) error {
 	slog.Debug("LOGINACK", "server", p.host)
 	client.SetDeadline(time.Time{})
 	remote.SetDeadline(time.Time{})
+	return p.relay(client, remote, false)
+}
+
+func (p *instance) relay(client, remote net.Conn, halfClose bool) error {
 	done := make(chan error, 2)
 	pump := func(dst, src net.Conn, count *atomic.Int64) {
 		buf := make([]byte, 32768)
 		for {
 			if p.idle > 0 {
-				d := time.Now().Add(p.idle)
-				src.SetDeadline(d)
-				dst.SetDeadline(d)
+				deadline := time.Now().Add(p.idle)
+				src.SetDeadline(deadline)
+				dst.SetDeadline(deadline)
 			}
 			n, err := src.Read(buf)
 			if n > 0 {
-				m, w := dst.Write(buf[:n])
-				count.Add(int64(m))
-				if w != nil {
-					done <- w
+				written, writeErr := dst.Write(buf[:n])
+				count.Add(int64(written))
+				if writeErr != nil {
+					done <- writeErr
 					return
 				}
 			}
 			if err != nil {
+				if halfClose && errors.Is(err, io.EOF) {
+					if writer, ok := dst.(interface{ CloseWrite() error }); ok {
+						done <- writer.CloseWrite()
+						return
+					}
+				}
 				done <- err
 				return
 			}
@@ -179,14 +226,23 @@ func (p *instance) serve(c net.Conn) error {
 	}
 	go pump(client, remote, &received)
 	go pump(remote, client, &sent)
-	e = <-done
-	c.Close()
-	remote.NetConn().Close()
-	<-done
-	if e == io.EOF {
+	err := <-done
+	if !halfClose || err != nil {
+		for _, conn := range []net.Conn{client, remote} {
+			if tlsConn, ok := conn.(*tls.Conn); ok {
+				conn = tlsConn.NetConn()
+			}
+			conn.Close()
+		}
+	}
+	other := <-done
+	if errors.Is(err, io.EOF) {
 		return nil
 	}
-	return e
+	if err == nil {
+		return other
+	}
+	return err
 }
 
 // Strip the FEDAUTH acknowledgement that a SQL-password client did not request.

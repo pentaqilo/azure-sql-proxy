@@ -68,6 +68,8 @@ func configs() []settings {
 	return mergedConfigs(fs, g)
 }
 func mergedConfigs(fs *flag.FlagSet, g settings) []settings {
+	delete(g, "port")
+	delete(g, "remote-port")
 	file := fs.Lookup("config-file").Value.String()
 	if file == "" {
 		file = os.Getenv("AZSQL_PROXY_CONFIG_FILE")
@@ -108,6 +110,7 @@ func mergedConfigs(fs *flag.FlagSet, g settings) []settings {
 	if len(rows) == 0 {
 		rows = []settings{{}}
 	}
+	defaultPorts := make(map[int]int)
 	for i, r := range rows {
 		s := settings{}
 		for k, v := range g {
@@ -124,11 +127,21 @@ func mergedConfigs(fs *flag.FlagSet, g settings) []settings {
 				s[f.Name] = f.Value.String()
 			}
 		})
-		if _, ok := r["port"]; !ok || fs.Lookup("port").Changed || os.Getenv("AZSQL_PROXY_PORT") != "" {
-			s["port"] = s.num("port") + i
-		}
 		if s.str("instance-connection-name") != "" {
 			s["server"] = s["instance-connection-name"]
+		}
+		engine, _, err := engineForHost(strings.ToLower(s.str("server")))
+		if err != nil {
+			engine = azureSQL
+		}
+		if _, ok := s["remote-port"]; !ok {
+			s["remote-port"] = engine.port
+		}
+		if _, ok := s["port"]; !ok {
+			s["port"] = engine.port + defaultPorts[engine.port]
+			defaultPorts[engine.port]++
+		} else if _, ok := r["port"]; !ok || fs.Lookup("port").Changed || os.Getenv("AZSQL_PROXY_PORT") != "" {
+			s["port"] = s.num("port") + i
 		}
 		rows[i] = s
 	}
@@ -158,9 +171,9 @@ func setup(s settings) *instance {
 	if strings.Contains(p.host, ":") {
 		p.host, ip = discover(s)
 	}
-	if !strings.HasSuffix(p.host, ".database.windows.net") {
-		check(fmt.Errorf("Azure SQL FQDN required"))
-	}
+	engine, _, err := engineForHost(p.host)
+	check(err)
+	p.engine = engine
 	mode := s.str("dns-mode")
 	if ip == "" && (mode == "arm" || (s.yes("private-ip") && mode != "local")) {
 		if s.str("private-endpoint-id") != "" {
@@ -186,7 +199,20 @@ func setup(s settings) *instance {
 		check(fmt.Errorf("private endpoint IP required"))
 	}
 	p.target = net.JoinHostPort(target, strconv.Itoa(s.num("remote-port")))
-	p.dial = &net.Dialer{}
+	direct := &net.Dialer{}
+	if p.engine != azureSQL {
+		direct.Control = func(_, addr string, _ syscall.RawConn) error {
+			host, _, err := net.SplitHostPort(addr)
+			if err != nil {
+				return err
+			}
+			if net.ParseIP(host).IsLoopback() {
+				return fmt.Errorf("Azure database resolves to loopback; specify --remote-ip or use SOCKS5 DNS")
+			}
+			return nil
+		}
+	}
+	p.dial = direct
 	if sock := s.str("socks5"); sock != "" {
 		var a *proxy.Auth
 		if s.str("socks5-username") != "" {
@@ -195,13 +221,19 @@ func setup(s settings) *instance {
 		d, e := proxy.SOCKS5("tcp", sock, a, &net.Dialer{})
 		check(e)
 		p.dial = d.(proxy.ContextDialer)
+		p.socksAddress = sock
+	}
+	if p.engine != azureSQL {
+		if s.str("tls-cert") != "" || s.str("tls-key") != "" || s.str("local-password-file") != "" || s.str("local-auth") != "session" {
+			check(fmt.Errorf("proxy TLS and local password options apply only to Azure SQL"))
+		}
+		return p
 	}
 	if s.yes("auto-entra-authn") {
 		cred, e := credential(s.str("credential-source"), s.str("tenant-id"))
 		check(e)
 		p.auth = &identity{cred: cred}
 	}
-	var err error
 	p.local, err = localTLS(s.yes("local-tls"), s.str("address"), s.str("tls-cert"), s.str("tls-key"))
 	check(err)
 	return p
@@ -228,6 +260,14 @@ func main() {
 		os.Args = os.Args[1:]
 	}
 	rows := configs()
+	addresses := make(map[string]bool, len(rows))
+	for _, s := range rows {
+		address := net.JoinHostPort(s.str("address"), strconv.Itoa(s.num("port")))
+		if addresses[address] {
+			check(fmt.Errorf("duplicate listener %s; assign an explicit port with ?port=", address))
+		}
+		addresses[address] = true
+	}
 	g := rows[0]
 	opt := &slog.HandlerOptions{}
 	if g.yes("debug-logs") {
@@ -241,6 +281,11 @@ func main() {
 		h = slog.NewJSONHandler(os.Stderr, opt)
 	}
 	slog.SetDefault(slog.New(h))
+	rest := g.yes("status-api")
+	if rest && !net.ParseIP(g.str("http-address")).IsLoopback() {
+		check(fmt.Errorf("--status-api requires a numeric loopback --http-address"))
+	}
+	var endpoints []listenerStatus
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	var workers, listeners sync.WaitGroup
@@ -249,17 +294,24 @@ func main() {
 		p := setup(s)
 		if doctor || s.yes("run-connection-test") {
 			test, cancel := context.WithTimeout(ctx, p.timeout)
-			c, echo, e := p.upstream(test)
-			check(e)
-			slog.Info("TCP PRELOGIN TLS OK", "server", p.host, "target", p.target)
-			if p.auth != nil {
-				token, e := p.auth.token(test)
+			if p.engine != azureSQL {
+				c, err := p.dialUpstream(test)
+				check(err)
+				c.Close()
+				slog.Info("upstream TCP reachable", "target", p.target, "engine", p.engine.name)
+			} else {
+				c, echo, e := p.upstream(test)
 				check(e)
-				slog.Info("Entra token OK")
-				check(p.probe(c, token, echo))
-				slog.Info("SQL LOGINACK OK (server default database)")
+				slog.Info("TCP PRELOGIN TLS OK", "server", p.host, "target", p.target)
+				if p.auth != nil {
+					token, e := p.auth.token(test)
+					check(e)
+					slog.Info("Entra token OK")
+					check(p.probe(c, token, echo))
+					slog.Info("SQL LOGINACK OK (server default database)")
+				}
+				c.Close()
 			}
-			c.Close()
 			cancel()
 			if doctor {
 				l, e := net.Listen("tcp", p.address)
@@ -276,10 +328,11 @@ func main() {
 		}
 		l, e := net.Listen("tcp", p.address)
 		check(e)
-		if p.local == nil {
+		if p.engine == azureSQL && p.local == nil {
 			slog.Warn("Local TLS disabled. Credentials and queries are exposed on loopback. Azure TLS remains enabled.")
 		}
-		slog.Info("listening", "address", l.Addr(), "server", p.host, "local_tls", p.local != nil)
+		slog.Info("listening", "address", l.Addr(), "server", p.host, "engine", p.engine.name)
+		endpoints = append(endpoints, listenerStatus{Engine: p.engine.name, Address: l.Addr().String()})
 		context.AfterFunc(ctx, func() { l.Close() })
 		listeners.Go(func() {
 			slots := make(chan struct{}, p.limit)
@@ -309,8 +362,11 @@ func main() {
 	if doctor {
 		return
 	}
-	if g.yes("health-check") || g.yes("prometheus") {
+	if rest || g.yes("health-check") || g.yes("prometheus") {
 		mux := http.NewServeMux()
+		if rest {
+			mux.HandleFunc("GET /v1/status", statusHandler(endpoints))
+		}
 		if g.yes("health-check") {
 			for _, k := range []string{"/startup", "/readiness", "/liveness"} {
 				mux.HandleFunc(k, func(w http.ResponseWriter, r *http.Request) { fmt.Fprintln(w, "ok") })

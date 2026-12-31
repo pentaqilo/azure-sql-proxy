@@ -43,6 +43,7 @@ var options = []cliOption{
 	{"structured-logs", false, "Write JSON logs to stderr."},
 	{"debug-logs", false, "Include diagnostic logs."},
 	{"quiet", false, "Log only errors. Takes precedence over debug logging."},
+	{"status-api", false, "Serve read-only JSON status at GET /v1/status on loopback."},
 	{"health-check", false, "Serve /startup, /readiness and /liveness over HTTP."},
 	{"prometheus", false, "Serve Prometheus metrics at /metrics."},
 	{"http-address", "127.0.0.1", "Bind address for the optional HTTP endpoints."},
