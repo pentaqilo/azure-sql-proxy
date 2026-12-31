@@ -4,6 +4,10 @@ A local TCP proxy for Azure SQL Database written in Go. It accepts a SQL client 
 
 **Experimental.** The integration test uses Microsoft JDBC and a simulated TDS server. Successful authentication and query execution against a live Azure SQL database still need verification. This is an independent project.
 
+## Downloads
+
+Choose a ZIP or tar.gz archive from the [latest release](https://github.com/pentaqilo/azure-sql-proxy/releases/latest). For macOS, use `darwin_arm64` on Apple silicon and `darwin_amd64` on Intel. Linux builds support AMD64 and ARM64. For Windows, use `windows_amd64`. Verify the archive against `SHA256SUMS` before extracting it. Prebuilt binaries do not require Go.
+
 ## Build and run
 
 Install Go matching [go.mod](go.mod). For the example below, install Azure CLI and sign in with an identity that has access **inside the database**. Azure resource management roles alone do not grant SQL access.

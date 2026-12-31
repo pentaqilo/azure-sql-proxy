@@ -11,7 +11,7 @@ builds:
       - goos: windows
         goarch: arm64
 archives:
-  - formats: [tar.gz]
+  - formats: [tar.gz, zip]
     files: [LICENSE, README.md, ADR.md, examples/config.yaml]
     name_template: 'azure-sql-proxy_{{ .Version }}_{{ .Os }}_{{ .Arch }}'
 checksum:

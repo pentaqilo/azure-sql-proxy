@@ -79,12 +79,14 @@ jobs:
           go build -mod=readonly -trimpath -ldflags="-s -w -X main.version=$GITHUB_SHA" -o "package/azure-sql-proxy$suffix" .
           cp -R LICENSE README.md ADR.md examples package/
           tar -czf "$name.tar.gz" -C package .
-          sha256sum "$name.tar.gz" > "$name.sha256"
+          (cd package && zip -qr "../$name.zip" .)
+          sha256sum "$name.tar.gz" "$name.zip" > "$name.sha256"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: azure-sql-proxy-${{ matrix.os }}-${{ matrix.arch }}
           path: |
             azure-sql-proxy-*.tar.gz
+            azure-sql-proxy-*.zip
             azure-sql-proxy-*.sha256
           if-no-files-found: error
 
