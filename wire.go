@@ -151,14 +151,14 @@ func field(b []byte, i int) ([]byte, error) {
 	}
 	return b[o : o+n], nil
 }
-func authorize(b []byte, password string) bool {
+func authorize(b []byte, username, password string) bool {
 	u, e := field(b, 40)
 	p, err := field(b, 44)
 	want := wide(password)
 	for i, v := range want {
 		want[i] = (v<<4 | v>>4) ^ 0xa5
 	}
-	return e == nil && err == nil && bytes.Equal(u, wide("azure")) && subtle.ConstantTimeCompare(want, p) == 1 && len(want) > 0
+	return e == nil && err == nil && username != "" && bytes.Equal(u, wide(username)) && subtle.ConstantTimeCompare(want, p) == 1
 }
 func login(b []byte, host, token string, echo bool) ([]byte, error) {
 	if len(b) < 94 || int(le.Uint32(b)) != len(b) || b[7] != 0x74 || b[25]&128 != 0 || b[27]&1 != 0 {

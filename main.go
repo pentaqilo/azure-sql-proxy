@@ -166,6 +166,7 @@ func setup(s settings) *instance {
 		check(fmt.Errorf("positive connect-timeout required"))
 	}
 	p.address = net.JoinHostPort(s.str("address"), strconv.Itoa(s.num("port")))
+	check(validatePasswordless(s))
 	p.host = strings.ToLower(s.str("server"))
 	ip := s.str("remote-ip")
 	if strings.Contains(p.host, ":") {
@@ -224,7 +225,7 @@ func setup(s settings) *instance {
 		p.socksAddress = sock
 	}
 	if p.engine != azureSQL {
-		if s.str("tls-cert") != "" || s.str("tls-key") != "" || s.str("local-password-file") != "" || s.str("local-auth") != "session" {
+		if s.str("tls-cert") != "" || s.str("tls-key") != "" || s.str("local-password-file") != "" || s.str("local-auth") != "session" || s.str("local-username") != "" {
 			check(fmt.Errorf("proxy TLS and local password options apply only to Azure SQL"))
 		}
 		return p
@@ -233,6 +234,7 @@ func setup(s settings) *instance {
 		cred, e := credential(s.str("credential-source"), s.str("tenant-id"))
 		check(e)
 		p.auth = &identity{cred: cred}
+		p.passwordless = s.str("local-auth") == "passwordless"
 	}
 	p.local, err = localTLS(s.yes("local-tls"), s.str("address"), s.str("tls-cert"), s.str("tls-key"))
 	check(err)
@@ -322,7 +324,11 @@ func main() {
 			}
 		}
 		if p.auth != nil {
+			usernameCtx, cancel := context.WithTimeout(ctx, p.timeout)
 			var err error
+			p.username, err = localUsername(usernameCtx, s)
+			cancel()
+			check(err)
 			p.password, err = localPassword(s, &sessionPassword)
 			check(err)
 		}
@@ -332,6 +338,11 @@ func main() {
 			slog.Warn("Local TLS disabled. Credentials and queries are exposed on loopback. Azure TLS remains enabled.")
 		}
 		slog.Info("listening", "address", l.Addr(), "server", p.host, "engine", p.engine.name)
+		if p.passwordless {
+			slog.Warn("Passwordless Entra listener. Local processes can use the proxy identity.", "address", l.Addr(), "username", p.username)
+		} else if p.auth != nil {
+			slog.Info("local Entra login", "address", l.Addr(), "username", p.username)
+		}
 		endpoints = append(endpoints, listenerStatus{Engine: p.engine.name, Address: l.Addr().String()})
 		context.AfterFunc(ctx, func() { l.Close() })
 		listeners.Go(func() {

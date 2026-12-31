@@ -82,12 +82,26 @@ Start the proxy and choose a local session password at the terminal prompt. Use 
 | Port | 11433 |
 | Database | Your target database |
 | Authentication | SQL Server Authentication |
-| Username in Entra mode | azure |
+| Username in Entra mode | Your Azure CLI sign-in email, or your configured local username |
 | Password in Entra mode | The local session password |
 | encrypt | true |
 | trustServerCertificate | true for the temporary localhost certificate |
 
 By default, the proxy creates a temporary self-signed certificate in memory. With `trustServerCertificate=true` the local connection is encrypted but the client does not verify the proxy identity. Use this only on a trusted local machine. For a verified connection, supply `--tls-cert` and `--tls-key` with a certificate trusted by your client and set `trustServerCertificate=false`. Existing certificates are only loaded when explicitly configured.
+
+### Optional passwordless Entra login
+
+```sh
+az login
+./azure-sql-proxy example-sql.database.windows.net --port 11433 \
+  --credential-source azure-cli --local-auth=passwordless
+```
+
+In DBeaver, choose SQL Server Authentication, enter the email you use with `az login`, and leave the password blank. The same email is the default username in password-protected mode. This works with `--credential-source=azure-cli` and with the default credential chain when an Azure CLI user session is available. If the email exceeds 128 UTF-16 code units, the proxy shortens it at a character boundary and reports the resulting name at startup. Use `--local-username` or `AZSQL_PROXY_LOCAL_USERNAME` to choose another login. Without a discoverable user, password-protected mode falls back to `azure` and passwordless mode requires an explicit username. The configured credential source determines the upstream Entra identity.
+
+Passwordless mode requires a numeric loopback bind such as `127.0.0.1` or `::1`. The username is a local login label. Any process that can reach the listener and supply the label can use the configured Entra identity. Use passwordless mode only on a trusted machine and avoid forwarding the listener.
+
+For a custom password-protected login, use `--local-username` and set `AZSQL_PROXY_LOCAL_PASSWORD`, supply `--local-password-file`, or choose a password at the interactive prompt.
 
 ### Optional plaintext localhost connection
 
@@ -155,6 +169,16 @@ mysql --protocol=TCP --host=example-mysql.mysql.database.azure.com \
 
 The native client manages authentication, including Entra tokens where supported. See the [PostgreSQL connection parameters](https://www.postgresql.org/docs/current/libpq-connect.html), [MySQL TLS connection options](https://dev.mysql.com/doc/refman/8.0/en/connection-options.html) and [Azure Private Link DNS zones](https://learn.microsoft.com/en-us/azure/private-link/private-endpoint-dns). The proxy's Entra, local password and local TLS options apply to Azure SQL only. In native mode `doctor` checks TCP reachability and local port availability. Use the native client to check certificate validation and database access.
 
+### Username limits
+
+| Engine | Username limit | Username to enter |
+|---|---|---|
+| Azure SQL through the Entra proxy | 128 Unicode characters in LOGIN7. The proxy uses a conservative limit of 128 UTF-16 code units. | Your Azure CLI email or explicit local alias. The proxy uses the configured token for upstream login. |
+| Azure Database for MySQL | 32 characters for standard MySQL account names. MySQL enforces this limit in clients and servers. | The account configured on the server for your authentication method. |
+| Azure Database for PostgreSQL | 63 bytes for role names with the standard PostgreSQL identifier limit. | The exact PostgreSQL role configured for you or your Entra group. |
+
+For MySQL and PostgreSQL, the proxy forwards the native login unchanged. If a database username is too long, use an account or Entra role alias provisioned on the server. An arbitrary shortened email may identify a different account. See [TDS LOGIN7](https://learn.microsoft.com/en-us/openspecs/windows_protocols/MS-TDS/773a62b6-ee89-4c02-9e5e-344882630aac), [MySQL account name limits](https://dev.mysql.com/doc/refman/8.0/en/user-names.html), and [PostgreSQL identifier limits](https://www.postgresql.org/docs/current/sql-syntax-lexical.html).
+
 ## Parameters
 
 Pass one or more server names as positional arguments. Use `--help` to print the CLI reference. Boolean flags accept `on`, `off`, `true` and `false`. A bare flag enables the option. For example, `--private-ip`, `--private-ip=on` and `--private-ip true` are equivalent. Use `--private-ip off` to override a configuration file.
@@ -174,8 +198,9 @@ An `unset` default means the proxy has no explicit value for that option. The po
 | `--http-address` | Bind address for the optional HTTP endpoints. | `127.0.0.1` |
 | `--http-port` | Port shared by health checks and metrics. | `9090` |
 | `--idle-timeout` | Close inactive sessions after this duration. Zero disables the timeout. | `0s` |
-| `--local-auth` | Prompt for a local password or use AZSQL_PROXY_LOCAL_PASSWORD. Choose file for an existing password file or generated for a persistent random password. | `session` |
+| `--local-auth` | Prompt for a local password or use AZSQL_PROXY_LOCAL_PASSWORD. Choose file for an existing password file, generated for a persistent random password, or passwordless for trusted loopback use. | `session` |
 | `--local-password-file` | Read the local Entra proxy password from this file. Required in file mode. | `unset` |
+| `--local-username` | Override the local Entra login. Defaults to the Azure CLI user email when available. Password-protected mode falls back to azure. | `unset` |
 | `--local-tls` | Encrypt client connections. Off is allowed only on loopback. Azure TLS is always verified. | `true` |
 | `--max-connections` | Maximum simultaneous connections per listener. | `100` |
 | `--max-sigterm-delay` | Maximum wait for sessions to finish after shutdown starts. | `30s` |
@@ -219,8 +244,8 @@ Precedence from highest to lowest is CLI, environment, instance settings, global
 Release images for Linux AMD64 and ARM64 are published to GitHub Container Registry. Use a fixed version for reproducible deployments. The latest stable release also gets the `latest` tag.
 
 ```sh
-docker pull ghcr.io/pentaqilo/azure-sql-proxy:0.2.0
-docker run --rm ghcr.io/pentaqilo/azure-sql-proxy:0.2.0 --version
+docker pull ghcr.io/pentaqilo/azure-sql-proxy:0.2.1
+docker run --rm ghcr.io/pentaqilo/azure-sql-proxy:0.2.1 --version
 ```
 
 To build from source and run locally:

@@ -17,6 +17,8 @@ import (
 type instance struct {
 	engine                          databaseEngine
 	host, target, address, password string
+	username                        string
+	passwordless                    bool
 	timeout, idle                   time.Duration
 	local                           *tls.Config
 	roots                           *x509.CertPool
@@ -143,7 +145,13 @@ func (p *instance) serve(c net.Conn) error {
 	}
 	var token string
 	if p.auth != nil {
-		if !authorize(b, p.password) {
+		if p.passwordless {
+			peer, ok := c.RemoteAddr().(*net.TCPAddr)
+			if !ok || !peer.IP.IsLoopback() {
+				return errors.New("passwordless authentication requires a loopback client")
+			}
+		}
+		if !authorize(b, p.username, p.password) {
 			msg := wide("Local proxy authentication failed")
 			body := le.AppendUint32(nil, 18456)
 			body = append(body, 1, 14)

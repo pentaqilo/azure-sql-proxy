@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"strings"
 	"testing"
 	"time"
 )
@@ -34,7 +35,7 @@ func TestRedirect(t *testing.T) {
 func FuzzLogin(f *testing.F) {
 	f.Add(make([]byte, 94))
 	f.Fuzz(func(t *testing.T, b []byte) {
-		authorize(b, "secret")
+		authorize(b, "azure", "secret")
 		option(b, 1)
 		response(b, true)
 		if len(b) >= 94 {
@@ -73,7 +74,7 @@ func fakeSQL(l net.Listener, cfg *tls.Config) error {
 	if e != nil {
 		return e
 	}
-	if !bytes.Contains(b, wide("dummy-token")) || authorize(b, "local-test") || le.Uint16(b[46:]) != 0 || le.Uint16(b[42:]) != 0 {
+	if !bytes.Contains(b, wide("dummy-token")) || authorize(b, "azure", "local-test") || le.Uint16(b[46:]) != 0 || le.Uint16(b[42:]) != 0 {
 		return bad
 	}
 	ack := []byte{0xad, 12, 0, 1, 0x74, 0, 0, 4, 1, 'X', 0, 15, 0, 0, 0, 0xae, 2, 0, 0, 0, 0, 255}
@@ -96,6 +97,8 @@ func TestJDBC(t *testing.T) {
 	if jar == "" {
 		t.Skip("set JDBC_JAR")
 	}
+	t.Run("128 unit JDBC login", func(t *testing.T) { jdbcLogin(t, jar, "long-username") })
+	t.Run("passwordless Entra", func(t *testing.T) { jdbcLogin(t, jar, "passwordless") })
 	t.Run("plaintext loopback", func(t *testing.T) { jdbcLogin(t, jar, "plaintext") })
 	t.Run("localhost without trust store", func(t *testing.T) { jdbcLogin(t, jar, "temporary") })
 	t.Run("custom verified certificate", func(t *testing.T) { jdbcLogin(t, jar, "verified") })
@@ -132,7 +135,13 @@ func jdbcLogin(t *testing.T, jar string, mode string) {
 		t.Fatal(e)
 	}
 	front, back := listener(t), listener(t)
-	p := instance{dial: &net.Dialer{}, host: "localhost", target: back.Addr().String(), timeout: 10 * time.Second, local: local, roots: roots, password: "local-test", auth: &identity{cached: azcore.AccessToken{Token: "dummy-token", ExpiresOn: time.Now().Add(time.Hour)}}}
+	p := instance{dial: &net.Dialer{}, host: "localhost", target: back.Addr().String(), timeout: 10 * time.Second, local: local, roots: roots, username: "azure", password: "local-test", auth: &identity{cached: azcore.AccessToken{Token: "dummy-token", ExpiresOn: time.Now().Add(time.Hour)}}}
+	if mode == "passwordless" {
+		p.username, p.password, p.passwordless = "user@example.com", "", true
+	}
+	if mode == "long-username" {
+		p.username = strings.Repeat("x", maxLocalUsernameUnits-len("@example.com")) + "@example.com"
+	}
 	errs := make(chan error, 2)
 	go func() { errs <- fakeSQL(back, upstream) }()
 	go func() {
@@ -143,7 +152,8 @@ func jdbcLogin(t *testing.T, jar string, mode string) {
 		errs <- e
 	}()
 	_, port, _ := net.SplitHostPort(front.Addr().String())
-	javaArgs = append(javaArgs, "-cp", jar, "tests/Local.java", port, trust, encrypt)
+
+	javaArgs = append(javaArgs, "-cp", jar, "tests/Local.java", port, trust, encrypt, p.username, p.password)
 	out, e := exec.Command("java", javaArgs...).CombinedOutput()
 	t.Log(string(out))
 	if e != nil {
@@ -165,7 +175,7 @@ func TestLocalPassword(t *testing.T) {
 	le.PutUint16(b[44:], uint16(len(b)))
 	le.PutUint16(b[46:], 1)
 	b = append(b, 0x24, 0xa5)
-	if !authorize(b, "\x18") || authorize(b, "wrong") {
+	if !authorize(b, "azure", "\x18") || authorize(b, "azure", "wrong") {
 		t.Fatal("password check")
 	}
 }

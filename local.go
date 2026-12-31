@@ -1,17 +1,23 @@
 package main
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"fmt"
 	"math/big"
 	"net"
 	"os"
+	"os/exec"
+	"strings"
 	"time"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"golang.org/x/term"
 )
@@ -72,6 +78,9 @@ func localTLS(enabled bool, address, crt, key string) (*tls.Config, error) {
 
 // Prompt at most once per process. Never log the password or pass it to Azure.
 func localPassword(s settings, session *string) (string, error) {
+	if s.str("local-auth") == "passwordless" {
+		return "", validatePasswordless(s)
+	}
 	if path := s.str("local-password-file"); path != "" {
 		return secret(path), nil
 	}
@@ -106,4 +115,83 @@ func localPassword(s settings, session *string) (string, error) {
 	default:
 		return "", fmt.Errorf("unknown local authentication mode")
 	}
+}
+
+const maxLocalUsernameUnits = 128
+
+func shortenLocalUsername(name string) string {
+	units := 0
+	for i, r := range name {
+		units += utf16.RuneLen(r)
+		if units > maxLocalUsernameUnits {
+			return name[:i]
+		}
+	}
+	return name
+}
+
+func localUsername(ctx context.Context, s settings) (string, error) {
+	return resolveLocalUsername(ctx, s, azureCLIUserName)
+}
+
+func resolveLocalUsername(ctx context.Context, s settings, lookup func(context.Context, string) (string, error)) (string, error) {
+	name := s.str("local-username")
+	if name == "" {
+		passwordless := s.str("local-auth") == "passwordless"
+		source := s.str("credential-source")
+		if source == "azure-cli" || source == "default" {
+			discovered, err := lookup(ctx, s.str("tenant-id"))
+			if err == nil && strings.TrimSpace(discovered) != "" {
+				name = shortenLocalUsername(strings.TrimSpace(discovered))
+			} else if passwordless {
+				if err != nil {
+					return "", fmt.Errorf("discover local username: %w; run az login or set --local-username", err)
+				}
+				return "", fmt.Errorf("Azure CLI did not report a username; set --local-username")
+			}
+		} else if passwordless {
+			return "", fmt.Errorf("set --local-username to use passwordless mode with --credential-source=%s", source)
+		}
+		if name == "" {
+			name = "azure"
+		}
+	}
+	if !utf8.ValidString(name) || strings.ContainsAny(name, "\x00\r\n\t") || len(wide(name))/2 > maxLocalUsernameUnits {
+		return "", fmt.Errorf("local username must contain between 1 and %d UTF-16 code units without line breaks or control separators", maxLocalUsernameUnits)
+	}
+	return name, nil
+}
+
+func azureCLIUserName(ctx context.Context, tenant string) (string, error) {
+	output, err := exec.CommandContext(ctx, "az", "account", "show", "--query", "{name:user.name, kind:user.type, tenant:tenantId}", "--output", "json", "--only-show-errors").Output()
+	if err != nil {
+		return "", fmt.Errorf("read Azure CLI account: %w", err)
+	}
+	var account struct{ Name, Kind, Tenant string }
+	if err := json.Unmarshal(output, &account); err != nil {
+		return "", fmt.Errorf("read Azure CLI account: %w", err)
+	}
+	if account.Kind != "user" {
+		return "", fmt.Errorf("Azure CLI is not signed in as a user")
+	}
+	if tenant != "" && !strings.EqualFold(tenant, account.Tenant) {
+		return "", fmt.Errorf("Azure CLI account is in a different tenant")
+	}
+	return account.Name, nil
+}
+
+func validatePasswordless(s settings) error {
+	if s.str("local-auth") != "passwordless" {
+		return nil
+	}
+	if !s.yes("auto-entra-authn") {
+		return fmt.Errorf("passwordless mode requires --auto-entra-authn")
+	}
+	if !net.ParseIP(s.str("address")).IsLoopback() {
+		return fmt.Errorf("passwordless mode requires an explicit loopback IP such as 127.0.0.1 or ::1")
+	}
+	if s.str("local-password-file") != "" || os.Getenv("AZSQL_PROXY_LOCAL_PASSWORD") != "" {
+		return fmt.Errorf("passwordless mode cannot be combined with a local password")
+	}
+	return nil
 }
