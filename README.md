@@ -3,8 +3,11 @@
 ```mermaid
 flowchart LR
     Client["Local SQL client"] -->|"localhost:11433"| Proxy["Azure SQL Proxy"]
-    Proxy -->|"SOCKS5"| Bastion["SSH bastion"]
-    Bastion -->|"Private Link"| DB["Private Azure SQL"]
+    subgraph Cloud["Azure cloud"]
+        Bastion["SSH bastion"] -->|"Same VNet"| DB["Azure SQL<br/>Private Endpoint"]
+    end
+    Proxy -->|"SOCKS5"| Bastion
+    style Cloud fill:transparent,stroke:#5396cf,stroke-width:2px,stroke-dasharray:2 4
 ```
 
 **Prerequisites** — The bastion must reach the SQL private endpoint on TCP 1433. Keep [SOCKS5](#start-socks5) running on `127.0.0.1:1055` and sign in with `az login`.
