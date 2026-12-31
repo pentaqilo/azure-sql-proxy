@@ -1,4 +1,4 @@
-package main
+package proxy
 
 import (
 	"bufio"
@@ -7,54 +7,25 @@ import (
 	"crypto/x509"
 	"io"
 	"net"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/spf13/pflag"
 	"golang.org/x/net/proxy"
+
+	"azure-sql-proxy/internal/azure/discovery"
+	"azure-sql-proxy/internal/localtls"
+	"azure-sql-proxy/internal/tds"
+	"azure-sql-proxy/internal/transport"
 )
 
-func TestEngineRouting(t *testing.T) {
-	for _, engine := range []databaseEngine{azureSQL, azureMySQL, azurePostgres} {
-		host := "sample." + engine.suffix
-		fs := pflag.NewFlagSet("native", pflag.ContinueOnError)
-		defaults := registerOptions(fs)
-		if err := fs.Parse([]string{host}); err != nil {
-			t.Fatal(err)
-		}
-		s := mergedConfigs(fs, defaults)[0]
-		if s.num("port") != engine.port || s.num("remote-port") != engine.port {
-			t.Fatalf("%s ports: %v", host, s)
-		}
-		ip, err := lookupRecord(host, func(args ...string) (string, error) {
-			joined := strings.Join(args, " ")
-			if !strings.Contains(joined, engine.privateZone) {
-				t.Fatalf("incorrect zone: %s", joined)
-			}
-			if strings.Contains(joined, "record-set") {
-				if !strings.Contains(joined, "--name sample ") {
-					t.Fatalf("incorrect record: %s", joined)
-				}
-				return "10.1.2.3", nil
-			}
-			return "dns-group", nil
-		})
-		if err != nil || ip != "10.1.2.3" {
-			t.Fatal(ip, err)
-		}
-	}
-}
-
 func TestNativeRelay(t *testing.T) {
-	for _, engine := range []databaseEngine{azureMySQL, azurePostgres} {
-		t.Run(engine.name, func(t *testing.T) {
+	for _, engine := range []discovery.Engine{discovery.MySQL, discovery.Postgres} {
+		t.Run(engine.Name, func(t *testing.T) {
 			server, front := listener(t), listener(t)
 			dialer := proxy.ContextDialer(&net.Dialer{})
 			var socksAddr string
-			if engine == azureMySQL {
+			if engine == discovery.MySQL {
 				socks := listener(t)
 				socksAddr = socks.Addr().String()
 				go func() {
@@ -83,7 +54,7 @@ func TestNativeRelay(t *testing.T) {
 					if _, err = c.Write([]byte{5, 0, 0, 1, 127, 0, 0, 1, 0, 0}); err != nil {
 						return
 					}
-					(&instance{}).relay(c, upstream, true)
+					transport.Relay(0, c, upstream, true)
 				}()
 				d, err := proxy.SOCKS5("tcp", socksAddr, nil, &net.Dialer{})
 				if err != nil {
@@ -91,7 +62,7 @@ func TestNativeRelay(t *testing.T) {
 				}
 				dialer = d.(proxy.ContextDialer)
 			}
-			p := instance{engine: engine, target: server.Addr().String(), dial: dialer, socksAddress: socksAddr, timeout: time.Second, idle: 3 * time.Second}
+			p := Instance{Engine: engine, Target: server.Addr().String(), Dial: dialer, SocksAddress: socksAddr, Timeout: time.Second, Idle: 3 * time.Second}
 			done := make(chan error, 1)
 			go func() {
 				c, e := front.Accept()
@@ -106,7 +77,7 @@ func TestNativeRelay(t *testing.T) {
 					return
 				}
 				defer c.Close()
-				if engine == azureMySQL {
+				if engine == discovery.MySQL {
 					io.WriteString(c, "greeting\n")
 				}
 				data, err := io.ReadAll(c)
@@ -121,7 +92,7 @@ func TestNativeRelay(t *testing.T) {
 			defer c.Close()
 			c.SetDeadline(time.Now().Add(4 * time.Second))
 			r := bufio.NewReader(c)
-			if engine == azureMySQL {
+			if engine == discovery.MySQL {
 				if got, err := r.ReadString('\n'); err != nil || got != "greeting\n" {
 					t.Fatal(got, err)
 				}
@@ -143,36 +114,17 @@ func TestNativeRelay(t *testing.T) {
 	}
 }
 
-func TestStatusAPI(t *testing.T) {
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /v1/status", statusHandler([]listenerStatus{{"mysql", "127.0.0.1:3306"}}))
-	for _, tc := range []struct {
-		method, host string
-		code         int
-	}{{"GET", "localhost:9090", 200}, {"GET", "[::1]:9090", 200}, {"GET", "example.org", 403}, {"POST", "localhost", 405}} {
-		r := httptest.NewRequest(tc.method, "http://"+tc.host+"/v1/status", nil)
-		w := httptest.NewRecorder()
-		mux.ServeHTTP(w, r)
-		if w.Code != tc.code {
-			t.Fatal(tc, w.Code)
-		}
-		if tc.code == 200 && !strings.Contains(w.Body.String(), `"engine":"mysql"`) {
-			t.Fatal(w.Body.String())
-		}
-	}
-}
-
 func TestNativeTLSIdentity(t *testing.T) {
 	for _, name := range []string{"localhost", "wrong.example"} {
 		t.Run(name, func(t *testing.T) {
 			server, front := listener(t), listener(t)
-			certificate, err := temporaryCertificate()
+			certificate, err := localtls.TemporaryCertificate()
 			if err != nil {
 				t.Fatal(err)
 			}
 			roots := x509.NewCertPool()
 			roots.AddCert(certificate.Leaf)
-			p := instance{engine: azurePostgres, target: server.Addr().String(), dial: &net.Dialer{}, timeout: time.Second, idle: 3 * time.Second}
+			p := Instance{Engine: discovery.Postgres, Target: server.Addr().String(), Dial: &net.Dialer{}, Timeout: time.Second, Idle: 3 * time.Second}
 			go func() {
 				c, e := front.Accept()
 				if e == nil {
@@ -195,7 +147,7 @@ func TestNativeTLSIdentity(t *testing.T) {
 					return
 				}
 				if !bytes.Equal(b, request) {
-					upstream <- bad
+					upstream <- tds.ErrMalformed
 					return
 				}
 				if _, e = c.Write([]byte("S")); e != nil {

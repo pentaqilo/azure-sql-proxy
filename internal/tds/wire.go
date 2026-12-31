@@ -1,4 +1,4 @@
-package main
+package tds
 
 import (
 	"bytes"
@@ -6,22 +6,24 @@ import (
 	"crypto/tls"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"unicode/utf16"
 )
 
 var le = binary.LittleEndian
-var bad = errors.New("invalid or unsupported TDS message")
+var ErrMalformed = errors.New("invalid or unsupported TDS message")
 
-func wide(s string) []byte {
+func Wide(s string) []byte {
 	var b []byte
 	for _, v := range utf16.Encode([]rune(s)) {
 		b = le.AppendUint16(b, v)
 	}
 	return b
 }
-func message(r io.Reader, kind byte) ([]byte, error) {
+
+func Message(r io.Reader, kind byte) ([]byte, error) {
 	var b []byte
 	for i := 0; i < 512; i++ {
 		var h [8]byte
@@ -30,7 +32,7 @@ func message(r io.Reader, kind byte) ([]byte, error) {
 		}
 		n := int(binary.BigEndian.Uint16(h[2:])) - 8
 		if n < 0 || h[0] != kind && !(kind == 4 && h[0] == 18) || len(b)+n > 1048576 {
-			return nil, bad
+			return nil, ErrMalformed
 		}
 		p := make([]byte, n)
 		if _, e := io.ReadFull(r, p); e != nil {
@@ -41,9 +43,10 @@ func message(r io.Reader, kind byte) ([]byte, error) {
 			return b, nil
 		}
 	}
-	return nil, bad
+	return nil, ErrMalformed
 }
-func send(w io.Writer, k byte, b []byte) error {
+
+func Send(w io.Writer, k byte, b []byte) error {
 	for id := byte(1); len(b) > 0; id++ {
 		n := min(len(b), 4088)
 		h := []byte{k, 0, 0, 0, 0, 0, id, 0}
@@ -72,7 +75,7 @@ func (f *framed) Read(p []byte) (int, error) {
 	}
 	if len(f.buf) == 0 {
 		var e error
-		f.buf, e = message(f.Conn, f.in)
+		f.buf, e = Message(f.Conn, f.in)
 		if e != nil {
 			return 0, e
 		}
@@ -81,16 +84,18 @@ func (f *framed) Read(p []byte) (int, error) {
 	f.buf = f.buf[n:]
 	return n, nil
 }
+
 func (f *framed) Write(p []byte) (int, error) {
 	if f.raw {
 		return f.Conn.Write(p)
 	}
-	if e := send(f.Conn, f.out, p); e != nil {
+	if e := Send(f.Conn, f.out, p); e != nil {
 		return 0, e
 	}
 	return len(p), nil
 }
-func handshake(c net.Conn, cfg *tls.Config, server bool) (*tls.Conn, error) {
+
+func Handshake(c net.Conn, cfg *tls.Config, server bool) (*tls.Conn, error) {
 	f := &framed{Conn: c, in: 4, out: 18}
 	var t *tls.Conn
 	if server {
@@ -105,7 +110,8 @@ func handshake(c net.Conn, cfg *tls.Config, server bool) (*tls.Conn, error) {
 	f.raw = true
 	return t, nil
 }
-func prelogin(enc byte, fed bool) []byte {
+
+func Prelogin(enc byte, fed bool) []byte {
 	opts := [][]byte{{15, 0, 7, 208, 0, 0}, {enc}, {0}, {0, 0, 0, 0}, {0}}
 	if fed {
 		opts = append(opts, nil, []byte{1})
@@ -124,7 +130,8 @@ func prelogin(enc byte, fed bool) []byte {
 	}
 	return append(append(h, 255), data...)
 }
-func option(b []byte, id byte) byte {
+
+func Option(b []byte, id byte) byte {
 	full := b
 	for len(b) >= 1 && b[0] != 255 {
 		if len(b) < 5 {
@@ -141,36 +148,39 @@ func option(b []byte, id byte) byte {
 	}
 	return 255
 }
+
 func field(b []byte, i int) ([]byte, error) {
 	if len(b) < 94 {
-		return nil, bad
+		return nil, ErrMalformed
 	}
 	o, n := int(le.Uint16(b[i:])), 2*int(le.Uint16(b[i+2:]))
 	if o+n > len(b) {
-		return nil, bad
+		return nil, ErrMalformed
 	}
 	return b[o : o+n], nil
 }
-func authorize(b []byte, username, password string) bool {
+
+func Authorize(b []byte, username, password string) bool {
 	u, e := field(b, 40)
 	p, err := field(b, 44)
-	want := wide(password)
+	want := Wide(password)
 	for i, v := range want {
 		want[i] = (v<<4 | v>>4) ^ 0xa5
 	}
-	return e == nil && err == nil && username != "" && bytes.Equal(u, wide(username)) && subtle.ConstantTimeCompare(want, p) == 1
+	return e == nil && err == nil && username != "" && bytes.Equal(u, Wide(username)) && subtle.ConstantTimeCompare(want, p) == 1
 }
-func login(b []byte, host, token string, echo bool) ([]byte, error) {
+
+func Login(b []byte, host, token string, echo bool) ([]byte, error) {
 	if len(b) < 94 || int(le.Uint32(b)) != len(b) || b[7] != 0x74 || b[25]&128 != 0 || b[27]&1 != 0 {
-		return nil, bad
+		return nil, ErrMalformed
 	}
 	if token == "" {
 		// Only rewrite the logical server. Keep the client's database field intact.
 		if len(b) > 65535 {
-			return nil, bad
+			return nil, ErrMalformed
 		}
 		out := bytes.Clone(b)
-		server := wide(host)
+		server := Wide(host)
 		le.PutUint16(out[52:], uint16(len(out)))
 		le.PutUint16(out[54:], uint16(len(server)/2))
 		out = append(out, server...)
@@ -184,7 +194,7 @@ func login(b []byte, host, token string, echo bool) ([]byte, error) {
 	ptr := 0
 	for _, i := range []int{36, 40, 44, 48, 52, 60, 64, 68, 78, 82, 86, 56} {
 		if len(out) > 65535 {
-			return nil, bad
+			return nil, ErrMalformed
 		}
 		le.PutUint16(out[i:], uint16(len(out)))
 		v, e := field(b, i)
@@ -195,7 +205,7 @@ func login(b []byte, host, token string, echo bool) ([]byte, error) {
 		case 40, 44, 78, 82, 86:
 			v = nil
 		case 52:
-			v = wide(host)
+			v = Wide(host)
 		case 56:
 			ptr = len(out)
 			out = append(out, 0, 0, 0, 0)
@@ -206,7 +216,7 @@ func login(b []byte, host, token string, echo bool) ([]byte, error) {
 		out = append(out, v...)
 	}
 	le.PutUint32(out[ptr:], uint32(len(out)))
-	tok := wide(token)
+	tok := Wide(token)
 	out = append(out, 2)
 	out = le.AppendUint32(out, uint32(len(tok)+5))
 	flags := byte(2)
@@ -219,4 +229,62 @@ func login(b []byte, host, token string, echo bool) ([]byte, error) {
 	out = append(out, 255)
 	le.PutUint32(out, uint32(len(out)))
 	return out, nil
+}
+
+// Strip the FEDAUTH acknowledgement that a SQL-password client did not request.
+func Response(b []byte, fed bool) ([]byte, bool, error) {
+	var out []byte
+	ack := false
+	for len(b) > 0 {
+		n := 0
+		switch b[0] {
+		case 0xfd, 0xfe, 0xff:
+			n = 13
+		case 0xe3, 0xaa, 0xab, 0xad, 0xed, 0xa9:
+			if len(b) < 3 {
+				return nil, false, ErrMalformed
+			}
+			n = 3 + int(le.Uint16(b[1:]))
+			if b[0] == 0xe3 && n > 3 && len(b) >= 4 && b[3] == 20 {
+				return nil, false, errors.New("Azure SQL Redirect unsupported; Proxy policy required")
+			}
+			if b[0] == 0xad {
+				ack = true
+			}
+		case 0xae:
+			b = b[1:]
+			var features []byte
+			for len(b) > 0 && b[0] != 255 {
+				if len(b) < 5 {
+					return nil, false, ErrMalformed
+				}
+				size := uint64(le.Uint32(b[1:])) + 5
+				if size > uint64(len(b)) {
+					return nil, false, ErrMalformed
+				}
+				if !fed || b[0] != 2 {
+					features = append(features, b[:size]...)
+				}
+				b = b[size:]
+			}
+			if len(b) == 0 {
+				return nil, false, ErrMalformed
+			}
+			b = b[1:]
+			if len(features) > 0 {
+				out = append(out, 0xae)
+				out = append(out, features...)
+				out = append(out, 255)
+			}
+			continue
+		default:
+			return nil, false, fmt.Errorf("unexpected login token %x", b[0])
+		}
+		if n > len(b) {
+			return nil, false, ErrMalformed
+		}
+		out = append(out, b[:n]...)
+		b = b[n:]
+	}
+	return out, ack, nil
 }

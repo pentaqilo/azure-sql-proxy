@@ -1,4 +1,4 @@
-package main
+package proxy
 
 import (
 	"net"
@@ -14,7 +14,7 @@ type loginLimiter struct {
 	until map[netip.Addr]time.Time
 }
 
-func (p *instance) checkLogin(b []byte, remote net.Addr, now time.Time) bool {
+func (p *Instance) checkLogin(b []byte, remote net.Addr, now time.Time) bool {
 	peer, ok := remote.(*net.TCPAddr)
 	if !ok || peer == nil {
 		return false

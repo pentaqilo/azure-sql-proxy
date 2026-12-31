@@ -1,12 +1,12 @@
-# Replace the sample server before use.
+# Replace the server name, then run ./azure-sql-proxy --config-file examples/config.yaml
 server: example-sql.database.windows.net
-port: 11433
-credential-source: azure-cli
-# Enable private endpoint discovery for this example. The default is false.
 private-ip: true
-# Entra authentication is enabled by default. For SQL credentials, uncomment:
-# auto-entra-authn: false
-# Optional SQL transport
-# socks5: 127.0.0.1:1080
-# Optional plaintext loopback only. Set encrypt=false in the client.
-# local-tls: false
+socks5: 127.0.0.1:1055
+credential-source: azure-cli
+address: 127.0.0.1
+port: 11433
+local-tls: false
+
+# JDBC URL for trusted loopback only. Replace example-db.
+# jdbc:sqlserver://127.0.0.1:11433;databaseName=example-db;encrypt=false;trustServerCertificate=false;
+# SQL Server Authentication, username from the startup log, blank password.

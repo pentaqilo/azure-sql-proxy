@@ -3,7 +3,8 @@ FROM --platform=$BUILDPLATFORM golang:1.27.5 AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download && go mod verify
-COPY *.go ./
+COPY main.go ./
+COPY internal/ ./internal/
 ARG TARGETOS
 ARG TARGETARCH
 ARG VERSION=dev

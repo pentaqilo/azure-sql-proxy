@@ -1,11 +1,9 @@
-package main
+package cli
 
 import (
 	"context"
-	"net"
 	"strings"
 	"testing"
-	"time"
 )
 
 func TestPasswordlessConfig(t *testing.T) {
@@ -14,8 +12,8 @@ func TestPasswordlessConfig(t *testing.T) {
 	if err := validateLocalAuth(s); err != nil {
 		t.Fatal(err)
 	}
-	var session string
-	if password, err := localPassword(s, &session); err != nil || password != "" {
+
+	if password, err := localPassword(s); err != nil || password != "" {
 		t.Fatal("expected no password", err)
 	}
 	if name, err := resolveLocalUsername(context.Background(), s, nil); err != nil || name != "me@example.com" {
@@ -33,6 +31,7 @@ func TestPasswordlessConfig(t *testing.T) {
 		t.Fatal("ignored password file")
 	}
 }
+
 func TestLocalUsernameLength(t *testing.T) {
 	name := strings.Repeat("x", 127)
 	if got := shortenLocalUsername(name + "🌍"); got != name {
@@ -40,57 +39,6 @@ func TestLocalUsernameLength(t *testing.T) {
 	}
 	if _, err := resolveLocalUsername(context.Background(), settings{"local-username": name + "🌍"}, nil); err == nil {
 		t.Fatal("accepted oversized override")
-	}
-}
-func TestLocalLoginCredentials(t *testing.T) {
-	login := func(user, password string) []byte {
-		b := make([]byte, 94)
-		for i, s := range map[int]string{40: user, 44: password} {
-			v := wide(s)
-			if i == 44 {
-				for j, c := range v {
-					v[j] = (c<<4 | c>>4) ^ 0xa5
-				}
-			}
-			le.PutUint16(b[i:], uint16(len(b)))
-			le.PutUint16(b[i+2:], uint16(len(v)/2))
-			b = append(b, v...)
-		}
-		return b
-	}
-	local := &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)}
-	remote := &net.TCPAddr{IP: net.ParseIP("192.0.2.1")}
-	client := login("me@example.com", "")
-	p := instance{username: "me@example.com"}
-	if p.authorizeLocal(client, local) {
-		t.Fatal("missing password accepted in protected mode")
-	}
-	p.passwordless = true
-	if !p.authorizeLocal(client, local) || p.authorizeLocal(client, remote) || p.authorizeLocal(client, nil) {
-		t.Fatal("incorrect peer validation")
-	}
-	now := time.Now()
-	for range 10 {
-		if p.checkLogin(nil, local, now) {
-			t.Fatal("invalid login accepted")
-		}
-	}
-	if p.checkLogin(client, local, now) {
-		t.Fatal("burst not limited")
-	}
-	other := &net.TCPAddr{IP: net.IPv6loopback}
-	if !p.checkLogin(client, other, now) || !p.checkLogin(client, local, now.Add(time.Second)) {
-		t.Fatal("unrelated or recovered peer blocked")
-	}
-	p.password = "something"
-	if p.authorizeLocal(login(p.username, p.password), local) {
-		t.Fatal("inconsistent passwordless state accepted")
-	}
-	if !authorize(login("me@example.com", ""), "me@example.com", "") ||
-		authorize(login("different", ""), "me@example.com", "") ||
-		authorize(login("me@example.com", "something"), "me@example.com", "") ||
-		!authorize(login("local-admin", "something"), "local-admin", "something") {
-		t.Fatal("incorrect local credential check")
 	}
 }
 

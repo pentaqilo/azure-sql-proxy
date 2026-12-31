@@ -35,7 +35,7 @@ jobs:
         run: |
           go build -o proxy.exe .
           ./proxy.exe --version
-          go test -count=1 -run ^TestAutomaticTLS$ .
+          go test -count=1 -run ^TestAutomaticTLS$ ./internal/cli
       - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         if: runner.os == 'Linux'
         with:

@@ -1,4 +1,4 @@
-package main
+package cli
 
 import (
 	"fmt"
@@ -20,7 +20,7 @@ var options = []cliOption{
 	{"remote-port", "1433", "Destination SQL port."},
 	{"private-ip", false, "Require a private destination and discover it when no IP is supplied."},
 	{"remote-ip", "", "Dial this IP instead of discovering it. TLS still uses the server FQDN."},
-	{"private-endpoint-id", "", "Select an approved endpoint by resource ID for subscription:group:server."},
+	{"private-endpoint-id", "", "Select an approved Azure SQL endpoint by resource ID, bypassing DNS with --private-ip."},
 	{"dns-mode", "auto", "Resolution policy: auto, arm, local or proxy."},
 	{"subscription", "", "Override the Azure CLI subscription for resource or private DNS lookups."},
 	{"socks5", "", "SOCKS5 host:port for SQL traffic. Omit for a direct connection."},
@@ -29,7 +29,7 @@ var options = []cliOption{
 	{"auto-entra-authn", true, "Authenticate upstream with Entra. Disable to pass through SQL credentials."},
 	{"credential-source", "default", "Azure Identity credential source for Entra authentication."},
 	{"tenant-id", "", "Tenant ID for credential sources that support tenant selection."},
-	{"local-auth", "session", "Local authentication mode: session, file, generated or passwordless (loopback only)."},
+	{"local-auth", "passwordless", "Entra login: passwordless (loopback), session (environment), file or generated. Configured secrets enable password protection."},
 	{"local-username", "", "Override the local Entra login. Defaults to the Azure CLI user when available."},
 	{"local-password-file", "", "Read the local Entra proxy password from this file. Required in file mode."},
 	{"local-tls", true, "Encrypt client connections. Off is allowed only on loopback. Azure TLS is always verified."},

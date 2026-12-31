@@ -1,8 +1,31 @@
 # Azure SQL Proxy
 
-A local proxy for Azure SQL Database, Azure Database for MySQL and Azure Database for PostgreSQL. In Azure SQL mode it accepts local connections with TLS enabled by default and verifies TLS separately on the Azure connection. MySQL and PostgreSQL clients negotiate TLS directly with Azure through the proxy. It can replace local credentials with a Microsoft Entra access token and reach a private endpoint through SOCKS5.
+## Quick start with Azure SQL through SOCKS5
 
-**Experimental.** The integration test uses Microsoft JDBC and a simulated TDS server. Local tests cover the relay and TLS negotiation. Live Azure database authentication and query execution still need verification. This is an independent project.
+Replace the server and database names. Run `az login` first and have SOCKS5 listening on `127.0.0.1:1055`.
+
+**1. Start the proxy**
+
+```sh
+./azure-sql-proxy example-sql.database.windows.net \
+  --private-ip \
+  --socks5 127.0.0.1:1055 \
+  --credential-source azure-cli \
+  --port 11433 \
+  --local-tls=off
+```
+
+**2. Connect with DBeaver or Microsoft JDBC**
+
+```text
+jdbc:sqlserver://127.0.0.1:11433;databaseName=example-db;encrypt=false;trustServerCertificate=false;
+```
+
+Choose **SQL Server Authentication**. Enter the `username` from the proxy’s `Local client login` line (usually your Azure CLI email). **Leave the password empty** and clear any saved password.
+
+This example uses plaintext on trusted loopback only. Local processes can use your Entra identity. The proxy verifies TLS to Azure SQL.
+
+[Downloads](#downloads) · [YAML example](examples/config.yaml) · [Private IP discovery](#how-private-ip-discovery-works) · [Parameters](#parameters)
 
 ## Connection paths
 
@@ -23,7 +46,7 @@ An SSH dynamic forward opens a SOCKS5 listener on your machine. The proxy connec
 ```mermaid
 flowchart LR
     Client["SQL client"] -->|"Local TDS connection"| Proxy["azure-sql-proxy"]
-    Proxy -->|"SOCKS5 CONNECT"| SOCKS["127.0.0.1:1080"]
+    Proxy -->|"SOCKS5 CONNECT"| SOCKS["127.0.0.1:1055"]
     SOCKS -->|"SSH tunnel"| Bastion["SSH bastion with VNet access"]
     Bastion -->|"TCP 1433"| SQL["Azure SQL private endpoint"]
 ```
@@ -31,14 +54,14 @@ flowchart LR
 In one terminal, open the SSH dynamic forward. Replace the bastion user and hostname with your own.
 
 ```sh
-ssh -N -D 127.0.0.1:1080 user@bastion.example.com
+ssh -N -D 127.0.0.1:1055 user@bastion.example.com
 ```
 
-In another terminal, pass the SOCKS5 address to the proxy.
+In another terminal, run the [quick start](#quick-start-with-azure-sql-through-socks5) or keep local TLS enabled with the following command.
 
 ```sh
 ./azure-sql-proxy example-sql.database.windows.net \
-  --private-ip --socks5 127.0.0.1:1080 --port 11433
+  --private-ip --socks5 127.0.0.1:1055 --port 11433
 ```
 
 ### Azure MySQL and PostgreSQL
@@ -72,9 +95,9 @@ az login
 
 Replace the example hostname. Omit `--private-ip` to use normal DNS resolution. Select the database in your SQL client. On Windows build with `go build -o azure-sql-proxy.exe .` and run `.\azure-sql-proxy.exe` from PowerShell. Use one line for the arguments.
 
-### Connect a SQL client
+### Connect a SQL client with default local TLS
 
-Start the proxy and choose a local session password at the terminal prompt. Use a separate password from your Azure account. The proxy keeps it in memory. For non-interactive Entra sessions use `AZSQL_PROXY_LOCAL_PASSWORD` or `--local-password-file`. No certificate installation, trust store or state directory is required for the default localhost setup.
+**Local Entra login is passwordless by default on loopback.** Run `az login` separately before using `--credential-source azure-cli`. The proxy never reads stdin for credentials or starts a sign-in flow. It requests a database token for each Entra listener before opening any listener. Missing credentials stop startup with an error. If a later refresh fails, the affected connection fails and the proxy logs the error. A valid token alone does not establish database permissions.
 
 | DBeaver / Microsoft JDBC setting | Value |
 |---|---|
@@ -83,21 +106,21 @@ Start the proxy and choose a local session password at the terminal prompt. Use 
 | Database | Your target database |
 | Authentication | SQL Server Authentication |
 | Username in Entra mode | Your Azure CLI sign-in email, or your configured local username |
-| Password in Entra mode | The local session password |
+| Password in Entra mode | Leave blank unless you configured a local password |
 | encrypt | true |
 | trustServerCertificate | true for the temporary localhost certificate |
 
 By default, the proxy creates a temporary self-signed certificate in memory. With `trustServerCertificate=true` the local connection is encrypted but the client does not verify the proxy identity. Use this only on a trusted local machine. For a verified connection, supply `--tls-cert` and `--tls-key` with a certificate trusted by your client and set `trustServerCertificate=false`. Existing certificates are only loaded when explicitly configured.
 
-### Optional passwordless Entra login
+### Local Entra login
 
 ```sh
 az login
 ./azure-sql-proxy example-sql.database.windows.net --port 11433 \
-  --credential-source azure-cli --local-auth=passwordless
+  --credential-source azure-cli
 ```
 
-In DBeaver, choose SQL Server Authentication, enter the email you use with `az login`, and leave the password blank. The same email is the default username in password-protected mode. This works with `--credential-source=azure-cli` and with the default credential chain when an Azure CLI user session is available. If the email exceeds 128 UTF-16 code units, the proxy shortens it at a character boundary and reports the resulting name with `--debug-logs`. Debug logs include the local username, which may contain your email address. Use `--local-username` or `AZSQL_PROXY_LOCAL_USERNAME` to choose another login. Without a discoverable user, password-protected mode falls back to `azure` and passwordless mode requires an explicit username. The configured credential source determines the upstream Entra identity.
+In DBeaver, choose SQL Server Authentication, enter the email you use with `az login`, and leave the password blank. The same email is the default username in password-protected mode. This works with `--credential-source=azure-cli` and with the default credential chain when an Azure CLI user session is available. If the email exceeds 128 UTF-16 code units, the proxy shortens it at a character boundary. The startup log shows the exact username for each listener under `Local client login`, along with its address and whether to leave the password blank. This may expose your email in logs. Use `--quiet` to suppress startup messages. Use `--local-username` or `AZSQL_PROXY_LOCAL_USERNAME` to choose another login. Without a discoverable user, password-protected mode falls back to `azure` and passwordless mode requires an explicit username. The configured credential source determines the upstream Entra identity.
 
 Passwordless mode requires a numeric loopback bind such as `127.0.0.1` or `::1`. The username is a local login label. Any process that can reach the listener and supply the label can use the configured Entra identity. Use passwordless mode only on a trusted machine and avoid forwarding the listener.
 
@@ -105,7 +128,7 @@ At startup, listeners in the same tenant reuse a successful Azure CLI username l
 
 Each Entra listener allows a burst of ten failed local logins per client IP and restores one attempt per second. During throttling, even a correct login may need a retry. Clients sharing a loopback address share this limit. Once 1,024 addresses are active, additional addresses share an overflow limit.
 
-For a custom password-protected login, use `--local-username` and set `AZSQL_PROXY_LOCAL_PASSWORD`, supply `--local-password-file`, or choose a password at the interactive prompt.
+To require a local password, provide `--local-password-file` or set `AZSQL_PROXY_LOCAL_PASSWORD` before startup. The file takes precedence when both are supplied. Explicit `--local-auth=passwordless` rejects configured secrets. Explicit `--local-auth=session` fails if neither secret is supplied. Choose `--local-auth=generated` to persist a generated password. For non-loopback Entra binds you must configure password protection.
 
 ### Optional plaintext localhost connection
 
@@ -130,21 +153,34 @@ Anyone with the local password can use the configured Azure identity. Use separa
 ./azure-sql-proxy doctor example-sql.database.windows.net --private-ip --remote-ip 192.168.42.17
 ```
 
-### Do I need `--remote-ip` with `--private-ip`?
+### How private IP discovery works
 
-**No.** With `--private-ip` and a logical server FQDN, the proxy automatically looks up the private IP at startup through Azure CLI. Sign in with `az login` first. The default lookup requires access to one visible `privatelink.database.windows.net` zone in the selected subscription and a single private IPv4 address for the server.
+For a logical FQDN, `--private-ip` normally works without `--remote-ip`. The proxy resolves each destination once at startup. It keeps the original hostname for Azure SQL TLS verification and LOGIN7. Restart after an address change.
 
 ```sh
-# Automatic private IP discovery, with SQL traffic routed through SOCKS5
-./azure-sql-proxy example-sql.database.windows.net --private-ip --socks5 127.0.0.1:1080
-
-# Manual override when the private IP is known or Azure CLI is unavailable
-./azure-sql-proxy example-sql.database.windows.net --private-ip --remote-ip 192.168.42.17
+# Route database traffic through the bastion's SOCKS5 tunnel
+./azure-sql-proxy example-sql.database.windows.net --private-ip \
+  --socks5 127.0.0.1:1055 --credential-source azure-cli --port 11433
 ```
 
-With a FQDN, `--remote-ip` skips discovery. Keeping `--private-ip` also rejects a public override. If private discovery fails, startup stops without falling back to a public address. Restart the proxy to pick up a changed DNS record.
+The following order applies to an FQDN with `--private-ip` and the default `--dns-mode auto`.
 
-With `subscription:resource-group:server` instead of a FQDN, Azure CLI looks up the server and its approved private endpoint in the specified resource group. SOCKS5 carries SQL traffic only. TLS and LOGIN7 retain the logical hostname.
+1. **Explicit address.** `--remote-ip` skips discovery. A public address fails the private IP check.
+2. **Endpoint selection.** For Azure SQL, `--private-endpoint-id` skips DNS and selects an approved endpoint in step 4.
+3. **Private DNS.** Azure CLI lists the engine's private zones in the selected subscription and reads the server's A record. One private IPv4 address completes discovery. Multiple zones, multiple addresses, a public address or a permissions error stop startup. Only Azure SQL continues to step 4 if no zone is visible, the A record is empty, or the record lookup returns exit code 3.
+4. **Azure SQL Private Endpoint.** The proxy finds the logical SQL server by name, lists its approved Private Endpoint connections, and reads the selected endpoint's network interface. It requires one matching endpoint, one interface and one private IPv4 address in the server subscription. For multiple endpoints, choose one with `--private-endpoint-id`.
+5. **Connection.** The proxy dials the validated address directly or sends it to SOCKS5. The SOCKS5 flag routes database traffic only. Azure CLI discovery and Entra token acquisition run locally. Failed private discovery never retries with a public destination.
+
+| Input or option | Effect |
+|---|---|
+| `subscription:resource-group:server` | Azure SQL only. Reads the named server directly. For private discovery, skips DNS and restricts endpoint and NIC reads to the given group. |
+| `--subscription` | Selects the Azure CLI subscription and overrides the subscription in the shortcut. |
+| `--dns-mode local` with an FQDN | Uses the system resolver's first address and checks it against `--private-ip` when enabled. |
+| `--dns-mode arm` | Forces Azure discovery even without `--private-ip`. An explicit IP still takes precedence. |
+| `--dns-mode proxy` | Requires SOCKS5. With `--private-ip`, the proxy still resolves and validates the address before SOCKS CONNECT. |
+| MySQL or PostgreSQL FQDN | Azure discovery uses the engine's private DNS zone only. For missing records, use local DNS or an explicit private IP. |
+
+Azure discovery needs a signed-in Azure CLI with read permissions. FQDN lookup can list zones and SQL servers across the selected subscription. For a known address, use `--private-ip --remote-ip 192.168.42.17` with the FQDN to skip those reads.
 
 `doctor` checks transport and TLS. In Entra mode it tries to log in to the server default database. This can fail for a user with access only to a specific database. Test that database directly with your SQL client.
 
@@ -202,14 +238,14 @@ An `unset` default means the proxy has no explicit value for that option. The po
 | `--http-address` | Bind address for the optional HTTP endpoints. | `127.0.0.1` |
 | `--http-port` | Port shared by health checks and metrics. | `9090` |
 | `--idle-timeout` | Close inactive sessions after this duration. Zero disables the timeout. | `0s` |
-| `--local-auth` | Prompt for a local password or use AZSQL_PROXY_LOCAL_PASSWORD. Choose file for an existing password file, generated for a persistent random password (incompatible with `--local-password-file`), or passwordless for trusted loopback use. | `session` |
+| `--local-auth` | Entra login on trusted loopback. A configured password file or environment secret enables protection automatically. Explicit modes are passwordless, session, file and generated. | `passwordless` |
 | `--local-password-file` | Read the local Entra proxy password from this file. Required in file mode. | `unset` |
 | `--local-username` | Override the local Entra login. Defaults to the Azure CLI user email when available. Password-protected mode falls back to azure. | `unset` |
 | `--local-tls` | Encrypt client connections. Off is allowed only on loopback. Azure TLS is always verified. | `true` |
 | `--max-connections` | Maximum simultaneous connections per listener. | `100` |
 | `--max-sigterm-delay` | Maximum wait for sessions to finish after shutdown starts. | `30s` |
 | `--port` | First local SQL port. Additional servers use consecutive ports. | `1433` |
-| `--private-endpoint-id` | Select an approved endpoint by resource ID for subscription:group:server. | `unset` |
+| `--private-endpoint-id` | Select an approved Azure SQL endpoint by resource ID, bypassing DNS with --private-ip. | `unset` |
 | `--private-ip` | Automatically discover the private destination unless `--remote-ip` is set. Reject public IPs. | `false` |
 | `--prometheus` | Serve Prometheus metrics at /metrics. | `false` |
 | `--quiet` | Log only errors. Takes precedence over debug logging. | `false` |
@@ -231,7 +267,7 @@ An `unset` default means the proxy has no explicit value for that option. The po
 
 By default, `auto` passes the FQDN to the configured SOCKS5 proxy or uses direct DNS. `local` uses the system resolver for FQDNs. `arm` forces Azure discovery. `proxy` requires SOCKS5. With `--private-ip`, the proxy checks the destination IP before connecting through SOCKS5. An explicit `--remote-ip` takes precedence for FQDNs.
 
-Credential sources are `default` (Azure Identity credential chain), `azure-cli`, `environment`, `managed-identity`, `workload-identity`, `interactive` and `device-code`. Choose `azure-cli` to use the account from `az login` explicitly. Allow a longer connection timeout for interactive sign-in. In Entra mode, local password files must be private. For a persistent local CA, explicitly run `cert init`, supply its server.pem and server.key with the TLS flags, and trust its ca.pem in your client. The optional `cert status`, `cert export` and `cert rotate` commands only manage this persistent CA.
+Credential sources are `default` (Azure Identity credential chain), `azure-cli`, `environment`, `managed-identity`, and `workload-identity`. Choose `azure-cli` to use the account from `az login` explicitly. Interactive and device-code sources are rejected at startup. In Entra mode, local password files must be private. For a persistent local CA, explicitly run `cert init`, supply its server.pem and server.key with the TLS flags, and trust its ca.pem in your client. The optional `cert status`, `cert export` and `cert rotate` commands only manage this persistent CA.
 
 Use Go durations such as `500ms`, `30s` or `2m`. Multiple positional servers use consecutive ports. To pin one port, quote the argument, for example `'example-sql.database.windows.net?port=11433'`.
 
@@ -248,8 +284,8 @@ Precedence from highest to lowest is CLI, environment, instance settings, global
 Release images for Linux AMD64 and ARM64 are published to GitHub Container Registry. Use a fixed version for reproducible deployments. The latest stable release also gets the `latest` tag.
 
 ```sh
-docker pull ghcr.io/pentaqilo/azure-sql-proxy:0.2.1
-docker run --rm ghcr.io/pentaqilo/azure-sql-proxy:0.2.1 --version
+docker pull ghcr.io/pentaqilo/azure-sql-proxy:0.3.0
+docker run --rm ghcr.io/pentaqilo/azure-sql-proxy:0.3.0 --version
 ```
 
 To build from source and run locally:
@@ -263,11 +299,11 @@ docker run --rm -p 127.0.0.1:11433:11433 \
   --auto-entra-authn=off
 ```
 
-This example uses SQL authentication and local TLS. Plaintext mode cannot bind to the container wildcard address. The non-root image contains no shell or Azure CLI. Use a logical FQDN and explicit `--remote-ip` for private endpoints in the container. For Entra use a container-compatible credential source such as managed identity and provide a protected local password file. Only expose the container to trusted networks. Container loopback is separate from the host.
+This example uses SQL authentication and local TLS. Plaintext mode cannot bind to the container wildcard address. The non-root image contains no shell or Azure CLI. Use a logical FQDN and explicit `--remote-ip` for private endpoints in the container. For Entra use a container-compatible credential source such as managed identity. Set `--local-username` for passwordless use inside the container on loopback. To publish a port with `--address 0.0.0.0`, mount a protected password file and supply `--local-password-file`. Only expose the container to trusted networks. Container loopback is separate from the host.
 
 ## Development
 
-See the [repository structure and migration plan](ADR.md#recommended-repository-structure) for package boundaries and acceptance tests.
+The root `main.go` passes the build version to `internal/cli`. See [repository structure](ADR.md#repository-structure) for package boundaries and test responsibilities.
 
 ```sh
 go vet ./...
@@ -279,7 +315,7 @@ The JDBC test requires JDK 21 and `JDBC_JAR` pointing to the Microsoft JDBC driv
 To test a live Azure SQL server, use an account with access to the default database and a direct network route to port 1433. This opt-in test verifies TLS and performs an Entra login through the default credential chain. It runs no SQL statements.
 
 ```sh
-AZSQL_TEST_SERVER=example-sql.database.windows.net go test -count=1 -v -run '^TestLiveAzureSQL$' .
+AZSQL_TEST_SERVER=example-sql.database.windows.net go test -count=1 -v -run '^TestLiveAzureSQL$' ./internal/proxy
 ```
 
 Azure SQL mode targets TDS 7.4 and TLS 1.2 with Azure SQL connection policy Proxy. Redirect, MARS, TDS 8 and Strict encryption are unsupported. See [architecture notes](ADR.md).

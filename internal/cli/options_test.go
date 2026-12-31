@@ -1,4 +1,4 @@
-package main
+package cli
 
 import (
 	"fmt"
@@ -38,6 +38,7 @@ func TestSwitchForms(t *testing.T) {
 		}
 	}
 }
+
 func TestSwitchPrecedence(t *testing.T) {
 	for ext, body := range map[string]string{
 		"yaml": "private-ip: off\nauto-entra-authn: false\n",
@@ -78,6 +79,7 @@ func TestSwitchPrecedence(t *testing.T) {
 		})
 	}
 }
+
 func TestSwitchBoundaries(t *testing.T) {
 	fs := pflag.NewFlagSet("test", pflag.ContinueOnError)
 	registerOptions(fs)
@@ -91,8 +93,9 @@ func TestSwitchBoundaries(t *testing.T) {
 		t.Fatal("invalid switch accepted")
 	}
 }
+
 func TestOptionsDocumented(t *testing.T) {
-	doc, err := os.ReadFile("README.md")
+	doc, err := os.ReadFile("../../README.md")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,5 +130,51 @@ func TestOptionsDocumented(t *testing.T) {
 		if got := defaults["--"+o.name]; got != want {
 			t.Errorf("--%s README default %q, want %q", o.name, got, want)
 		}
+	}
+}
+
+func TestNonInteractiveDefaults(t *testing.T) {
+	for _, key := range []string{"LOCAL_AUTH", "LOCAL_PASSWORD", "LOCAL_PASSWORD_FILE", "AUTO_ENTRA_AUTHN", "CONFIG_FILE", "INSTANCE_CONNECTION_NAME"} {
+		key = "AZSQL_PROXY_" + key
+		t.Setenv(key, "")
+		if err := os.Unsetenv(key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	parse := func(args ...string) settings {
+		fs := pflag.NewFlagSet("test", pflag.ContinueOnError)
+		defaults := registerOptions(fs)
+		if err := fs.Parse(switchArgs(fs, args)); err != nil {
+			t.Fatal(err)
+		}
+		return mergedConfigs(fs, defaults)[0]
+	}
+	const host = "test.database.windows.net"
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{host, "--credential-source", "azure-cli", "--private-ip", "--socks5", "127.0.0.1:1055"}, "passwordless"},
+		{[]string{host, "--local-password-file", "secret"}, "file"},
+		{[]string{host, "--auto-entra-authn=off"}, "session"},
+		{[]string{"test.mysql.database.azure.com"}, "session"},
+		{[]string{"test.postgres.database.azure.com"}, "session"},
+	} {
+		if got := parse(tc.args...).str("local-auth"); got != tc.want {
+			t.Fatal(tc.args, got)
+		}
+	}
+	if _, err := localPassword(parse(host, "--local-auth=session")); err == nil {
+		t.Fatal("missing password accepted")
+	}
+	if err := validateLocalAuth(parse(host, "--address", "0.0.0.0")); err == nil {
+		t.Fatal("passwordless wildcard accepted")
+	}
+	t.Setenv("AZSQL_PROXY_LOCAL_PASSWORD", "secret")
+	if got, err := localPassword(parse(host)); err != nil || got != "secret" {
+		t.Fatal("configured password ignored", err)
+	}
+	if err := validateLocalAuth(parse(host, "--local-auth=passwordless")); err == nil {
+		t.Fatal("explicit conflict accepted")
 	}
 }
