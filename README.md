@@ -11,8 +11,6 @@ Install Go matching [go.mod](go.mod). For the example below, install Azure CLI a
 ```sh
 go build -trimpath -o azure-sql-proxy .
 az login
-./azure-sql-proxy cert init
-./azure-sql-proxy cert status
 ./azure-sql-proxy example-sql.database.windows.net \
   --port 11433 --database example-db \
   --auto-entra-authn --credential-source azure-cli
@@ -22,7 +20,7 @@ Replace the example hostname and database. On Windows build with `go build -o az
 
 ### Connect a SQL client
 
-The proxy generates a local CA, server certificate and key. In Entra mode it also creates a random password on first startup. Find the state directory with `cert status`. By default this is the user configuration directory under `azure-sql-proxy`. Set `AZSQL_PROXY_HOME` to choose another private directory.
+Start the proxy directly. On first launch it generates a local CA, server certificate and key automatically. Subsequent launches reuse them. The startup log shows the CA path, certificate expiry and state directory. In Entra mode it also creates a random password. By default this is the user configuration directory under `azure-sql-proxy`. Set `AZSQL_PROXY_HOME` to choose another private directory.
 
 | Client setting | Value |
 |---|---|
@@ -35,7 +33,7 @@ The proxy generates a local CA, server certificate and key. In Entra mode it als
 | Encryption | Enabled |
 | Trust server certificate | Disabled |
 
-Trust the generated `ca.pem` in the client. For JDBC, run the following in the state directory, verify the certificate and configure the driver with the resulting trust store, type PKCS12 and the password you choose.
+Trust the generated `ca.pem` once in each client. The proxy leaves system trust settings unchanged. For JDBC, run the following in the state directory, verify the certificate and configure the driver with the resulting trust store, type PKCS12 and the password you choose.
 
 ```sh
 keytool -importcert -alias azure-sql-proxy -file ca.pem -keystore proxy.p12 -storetype PKCS12
@@ -79,7 +77,7 @@ go test -race ./...
 
 The JDBC test requires JDK 21 and `JDBC_JAR` pointing to the Microsoft JDBC driver. See [GitHub Actions](.github/workflows/build.yml) for the pinned download and SHA-256 verification. Tests require no Azure credentials.
 
-Pushes and pull requests run native tests on Linux, Windows and macOS. CI uploads checksummed binaries for Linux and macOS on AMD64 and ARM64, Windows on AMD64, and a multi-platform OCI archive for Linux AMD64 and ARM64. No container registry credentials are required. Pushing a version tag such as `v0.1.0` triggers a GitHub Release with GoReleaser, checksums and SBOMs after the builds succeed.
+Pushes and pull requests run native tests on Linux, Windows and macOS. CI uploads checksummed binaries for Linux and macOS on AMD64 and ARM64, Windows on AMD64, and a multi-platform OCI archive for Linux AMD64 and ARM64. No container registry credentials are required. Pushing a version tag such as `0.0.2` or `v0.1.0` triggers a GitHub Release with GoReleaser, checksums and SBOMs after the builds succeed.
 
 The proxy targets TDS 7.4 and TLS 1.2 with Azure SQL connection policy Proxy. Redirect, MARS, TDS 8 and Strict encryption are unsupported. See [architecture notes](ADR.md).
 

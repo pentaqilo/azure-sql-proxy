@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"github.com/pelletier/go-toml/v2"
@@ -15,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -204,12 +206,22 @@ func setup(s settings) *instance {
 		p.password = secret(s.str("local-password-file"))
 	}
 	crt, key := s.str("tls-cert"), s.str("tls-key")
-	if crt == "" && key == "" {
+	managed := crt == "" && key == ""
+	if managed {
 		cert("init")
 		crt, key = dir+"/server.pem", dir+"/server.key"
 	}
 	pair, e := tls.LoadX509KeyPair(crt, key)
 	check(e)
+	if managed {
+		if pair.Leaf == nil {
+			pair.Leaf, e = x509.ParseCertificate(pair.Certificate[0])
+			check(e)
+		}
+		ca := filepath.Join(dir, "ca.pem")
+		check(verifyLocalCertificate(pair, ca))
+		slog.Info("local TLS ready", "ca", ca, "expires", pair.Leaf.NotAfter)
+	}
 	p.local = &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12, MaxVersion: tls.VersionTLS12}
 	return p
 }

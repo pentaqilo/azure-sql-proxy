@@ -4,6 +4,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
@@ -109,4 +110,21 @@ func secret(path string) string {
 		check(fmt.Errorf("empty password"))
 	}
 	return v
+}
+
+// Validate the automatically managed certificate against the CA clients trust.
+func verifyLocalCertificate(pair tls.Certificate, path string) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(data) {
+		return fmt.Errorf("invalid local CA: %s", path)
+	}
+	_, err = pair.Leaf.Verify(x509.VerifyOptions{Roots: roots, DNSName: "localhost"})
+	if err != nil {
+		return fmt.Errorf("local certificate verification failed: %w. Run cert rotate and update client trust", err)
+	}
+	return nil
 }

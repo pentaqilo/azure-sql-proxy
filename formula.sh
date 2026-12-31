@@ -2,7 +2,8 @@
 # Generate a Homebrew formula from the two macOS release archives.
 set -eu
 repo=${1:?GitHub owner/repository}
-v=${2:?version without v}
+tag=${2:?release tag}
+v=${tag#v}
 checksum() { shasum -a 256 "dist/azure-sql-proxy_${v}_darwin_$1.tar.gz" | cut -d' ' -f1; }
 arm=$(checksum arm64)
 intel=$(checksum amd64)
@@ -14,11 +15,11 @@ class AzureSqlProxy < Formula
   version "$v"
   depends_on :macos
   on_arm do
-    url "https://github.com/$repo/releases/download/v$v/azure-sql-proxy_${v}_darwin_arm64.tar.gz"
+    url "https://github.com/$repo/releases/download/$tag/azure-sql-proxy_${v}_darwin_arm64.tar.gz"
     sha256 "$arm"
   end
   on_intel do
-    url "https://github.com/$repo/releases/download/v$v/azure-sql-proxy_${v}_darwin_amd64.tar.gz"
+    url "https://github.com/$repo/releases/download/$tag/azure-sql-proxy_${v}_darwin_amd64.tar.gz"
     sha256 "$intel"
   end
   def install
