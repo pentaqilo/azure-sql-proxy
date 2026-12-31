@@ -1,3 +1,6 @@
+# Requires a bastion with private network access to the Azure SQL Private Endpoint on TCP 1433.
+# Start SOCKS5 first and keep it running, for example:
+# ssh -N -D 127.0.0.1:1055 -o ExitOnForwardFailure=yes user@bastion.example.com
 # Replace the server name, then run ./azure-sql-proxy --config-file examples/config.yaml
 server: example-sql.database.windows.net
 private-ip: true
