@@ -145,8 +145,8 @@ Precedence from highest to lowest is CLI, environment, instance settings, global
 Release images for Linux AMD64 and ARM64 are published to GitHub Container Registry. Use a fixed version for reproducible deployments. The latest stable release also gets the `latest` tag.
 
 ```sh
-docker pull ghcr.io/pentaqilo/azure-sql-proxy:0.0.3
-docker run --rm ghcr.io/pentaqilo/azure-sql-proxy:0.0.3 --version
+docker pull ghcr.io/pentaqilo/azure-sql-proxy:0.1.0
+docker run --rm ghcr.io/pentaqilo/azure-sql-proxy:0.1.0 --version
 ```
 
 To build from source and run locally:
