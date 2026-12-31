@@ -166,7 +166,7 @@ func setup(s settings) *instance {
 		check(fmt.Errorf("positive connect-timeout required"))
 	}
 	p.address = net.JoinHostPort(s.str("address"), strconv.Itoa(s.num("port")))
-	check(validatePasswordless(s))
+	check(validateLocalAuth(s))
 	p.host = strings.ToLower(s.str("server"))
 	ip := s.str("remote-ip")
 	if strings.Contains(p.host, ":") {
@@ -292,8 +292,13 @@ func main() {
 	defer stop()
 	var workers, listeners sync.WaitGroup
 	var sessionPassword string
+	lookup := startupLookup(azureCLIUserName)
 	for _, s := range rows {
 		p := setup(s)
+		if p.auth != nil {
+			slog.Info("Upstream Entra authentication uses the configured credential source independently of the local username", "server", p.host, "credential_source", s.str("credential-source"))
+			slog.Debug("Check the effective identity in the connected database with SELECT SUSER_SNAME(), USER_NAME()")
+		}
 		if doctor || s.yes("run-connection-test") {
 			test, cancel := context.WithTimeout(ctx, p.timeout)
 			if p.engine != azureSQL {
@@ -326,7 +331,7 @@ func main() {
 		if p.auth != nil {
 			usernameCtx, cancel := context.WithTimeout(ctx, p.timeout)
 			var err error
-			p.username, err = localUsername(usernameCtx, s)
+			p.username, err = resolveLocalUsername(usernameCtx, s, lookup)
 			cancel()
 			check(err)
 			p.password, err = localPassword(s, &sessionPassword)
@@ -339,9 +344,13 @@ func main() {
 		}
 		slog.Info("listening", "address", l.Addr(), "server", p.host, "engine", p.engine.name)
 		if p.passwordless {
-			slog.Warn("Passwordless Entra listener. Local processes can use the proxy identity.", "address", l.Addr(), "username", p.username)
-		} else if p.auth != nil {
-			slog.Info("local Entra login", "address", l.Addr(), "username", p.username)
+			slog.Warn("Passwordless Entra listener. Local processes can use the proxy identity.", "address", l.Addr())
+		}
+		if p.auth != nil {
+			if p.username == "azure" && s.str("local-username") == "" {
+				slog.Info("Using fallback local username azure", "address", l.Addr())
+			}
+			slog.Debug("local Entra login", "address", l.Addr(), "username", p.username)
 		}
 		endpoints = append(endpoints, listenerStatus{Engine: p.engine.name, Address: l.Addr().String()})
 		context.AfterFunc(ctx, func() { l.Close() })

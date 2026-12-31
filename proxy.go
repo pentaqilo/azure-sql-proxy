@@ -15,6 +15,7 @@ import (
 )
 
 type instance struct {
+	logins                          loginLimiter
 	engine                          databaseEngine
 	host, target, address, password string
 	username                        string
@@ -145,13 +146,7 @@ func (p *instance) serve(c net.Conn) error {
 	}
 	var token string
 	if p.auth != nil {
-		if p.passwordless {
-			peer, ok := c.RemoteAddr().(*net.TCPAddr)
-			if !ok || !peer.IP.IsLoopback() {
-				return errors.New("passwordless authentication requires a loopback client")
-			}
-		}
-		if !authorize(b, p.username, p.password) {
+		if !p.checkLogin(b, c.RemoteAddr(), time.Now()) {
 			msg := wide("Local proxy authentication failed")
 			body := le.AppendUint32(nil, 18456)
 			body = append(body, 1, 14)
@@ -340,4 +335,16 @@ func (p *instance) probe(c net.Conn, token string, echo bool) error {
 		return errors.New("no SQL LOGINACK")
 	}
 	return nil
+}
+
+func (p *instance) authorizeLocal(b []byte, remote net.Addr) bool {
+	if p.passwordless {
+		peer, ok := remote.(*net.TCPAddr)
+		if !ok || !peer.IP.IsLoopback() || p.password != "" {
+			return false
+		}
+	} else if p.password == "" {
+		return false
+	}
+	return authorize(b, p.username, p.password)
 }

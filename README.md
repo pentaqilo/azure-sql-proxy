@@ -97,9 +97,13 @@ az login
   --credential-source azure-cli --local-auth=passwordless
 ```
 
-In DBeaver, choose SQL Server Authentication, enter the email you use with `az login`, and leave the password blank. The same email is the default username in password-protected mode. This works with `--credential-source=azure-cli` and with the default credential chain when an Azure CLI user session is available. If the email exceeds 128 UTF-16 code units, the proxy shortens it at a character boundary and reports the resulting name at startup. Use `--local-username` or `AZSQL_PROXY_LOCAL_USERNAME` to choose another login. Without a discoverable user, password-protected mode falls back to `azure` and passwordless mode requires an explicit username. The configured credential source determines the upstream Entra identity.
+In DBeaver, choose SQL Server Authentication, enter the email you use with `az login`, and leave the password blank. The same email is the default username in password-protected mode. This works with `--credential-source=azure-cli` and with the default credential chain when an Azure CLI user session is available. If the email exceeds 128 UTF-16 code units, the proxy shortens it at a character boundary and reports the resulting name with `--debug-logs`. Debug logs include the local username, which may contain your email address. Use `--local-username` or `AZSQL_PROXY_LOCAL_USERNAME` to choose another login. Without a discoverable user, password-protected mode falls back to `azure` and passwordless mode requires an explicit username. The configured credential source determines the upstream Entra identity.
 
 Passwordless mode requires a numeric loopback bind such as `127.0.0.1` or `::1`. The username is a local login label. Any process that can reach the listener and supply the label can use the configured Entra identity. Use passwordless mode only on a trusted machine and avoid forwarding the listener.
+
+At startup, listeners in the same tenant reuse a successful Azure CLI username lookup. The proxy logs the upstream credential source. To see the effective login and database user for your session, run `SELECT SUSER_SNAME(), USER_NAME()` in your SQL client.
+
+Each Entra listener allows a burst of ten failed local logins per client IP and restores one attempt per second. During throttling, even a correct login may need a retry. Clients sharing a loopback address share this limit. Once 1,024 addresses are active, additional addresses share an overflow limit.
 
 For a custom password-protected login, use `--local-username` and set `AZSQL_PROXY_LOCAL_PASSWORD`, supply `--local-password-file`, or choose a password at the interactive prompt.
 
@@ -198,7 +202,7 @@ An `unset` default means the proxy has no explicit value for that option. The po
 | `--http-address` | Bind address for the optional HTTP endpoints. | `127.0.0.1` |
 | `--http-port` | Port shared by health checks and metrics. | `9090` |
 | `--idle-timeout` | Close inactive sessions after this duration. Zero disables the timeout. | `0s` |
-| `--local-auth` | Prompt for a local password or use AZSQL_PROXY_LOCAL_PASSWORD. Choose file for an existing password file, generated for a persistent random password, or passwordless for trusted loopback use. | `session` |
+| `--local-auth` | Prompt for a local password or use AZSQL_PROXY_LOCAL_PASSWORD. Choose file for an existing password file, generated for a persistent random password (incompatible with `--local-password-file`), or passwordless for trusted loopback use. | `session` |
 | `--local-password-file` | Read the local Entra proxy password from this file. Required in file mode. | `unset` |
 | `--local-username` | Override the local Entra login. Defaults to the Azure CLI user email when available. Password-protected mode falls back to azure. | `unset` |
 | `--local-tls` | Encrypt client connections. Off is allowed only on loopback. Azure TLS is always verified. | `true` |
@@ -270,7 +274,13 @@ go vet ./...
 go test -race ./...
 ```
 
-The JDBC test requires JDK 21 and `JDBC_JAR` pointing to the Microsoft JDBC driver. See [GitHub Actions](.github/workflows/build.yml) for the pinned download and SHA-256 verification. Tests require no Azure credentials.
+The JDBC test requires JDK 21 and `JDBC_JAR` pointing to the Microsoft JDBC driver. See [GitHub Actions](.github/workflows/build.yml) for the pinned download and SHA-256 verification. The default suite runs without Azure credentials.
+
+To test a live Azure SQL server, use an account with access to the default database and a direct network route to port 1433. This opt-in test verifies TLS and performs an Entra login through the default credential chain. It runs no SQL statements.
+
+```sh
+AZSQL_TEST_SERVER=example-sql.database.windows.net go test -count=1 -v -run '^TestLiveAzureSQL$' .
+```
 
 Azure SQL mode targets TDS 7.4 and TLS 1.2 with Azure SQL connection policy Proxy. Redirect, MARS, TDS 8 and Strict encryption are unsupported. See [architecture notes](ADR.md).
 

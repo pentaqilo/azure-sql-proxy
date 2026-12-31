@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
 
@@ -78,15 +79,16 @@ func localTLS(enabled bool, address, crt, key string) (*tls.Config, error) {
 
 // Prompt at most once per process. Never log the password or pass it to Azure.
 func localPassword(s settings, session *string) (string, error) {
+	if err := validateLocalAuth(s); err != nil {
+		return "", err
+	}
 	if s.str("local-auth") == "passwordless" {
-		return "", validatePasswordless(s)
+		return "", nil
 	}
 	if path := s.str("local-password-file"); path != "" {
 		return secret(path), nil
 	}
 	switch s.str("local-auth") {
-	case "file":
-		return "", fmt.Errorf("--local-auth=file requires --local-password-file")
 	case "generated":
 		state()
 		return secret(""), nil
@@ -130,11 +132,25 @@ func shortenLocalUsername(name string) string {
 	return name
 }
 
-func localUsername(ctx context.Context, s settings) (string, error) {
-	return resolveLocalUsername(ctx, s, azureCLIUserName)
+type usernameLookup func(context.Context, string) (string, error)
+
+// Listener setup is sequential. Cache successful lookups only during startup.
+func startupLookup(lookup usernameLookup) usernameLookup {
+	users := make(map[string]string)
+	return func(ctx context.Context, tenant string) (string, error) {
+		key := strings.ToLower(tenant)
+		if name, ok := users[key]; ok {
+			return name, nil
+		}
+		name, err := lookup(ctx, tenant)
+		if err == nil && strings.TrimSpace(name) != "" {
+			users[key] = name
+		}
+		return name, err
+	}
 }
 
-func resolveLocalUsername(ctx context.Context, s settings, lookup func(context.Context, string) (string, error)) (string, error) {
+func resolveLocalUsername(ctx context.Context, s settings, lookup usernameLookup) (string, error) {
 	name := s.str("local-username")
 	if name == "" {
 		passwordless := s.str("local-auth") == "passwordless"
@@ -156,7 +172,7 @@ func resolveLocalUsername(ctx context.Context, s settings, lookup func(context.C
 			name = "azure"
 		}
 	}
-	if !utf8.ValidString(name) || strings.ContainsAny(name, "\x00\r\n\t") || len(wide(name))/2 > maxLocalUsernameUnits {
+	if strings.TrimSpace(name) == "" || !utf8.ValidString(name) || strings.IndexFunc(name, unicode.IsControl) >= 0 || len(wide(name))/2 > maxLocalUsernameUnits {
 		return "", fmt.Errorf("local username must contain between 1 and %d UTF-16 code units without line breaks or control separators", maxLocalUsernameUnits)
 	}
 	return name, nil
@@ -180,9 +196,23 @@ func azureCLIUserName(ctx context.Context, tenant string) (string, error) {
 	return account.Name, nil
 }
 
-func validatePasswordless(s settings) error {
-	if s.str("local-auth") != "passwordless" {
+func validateLocalAuth(s settings) error {
+	switch s.str("local-auth") {
+	case "session":
 		return nil
+	case "generated":
+		if s.str("local-password-file") != "" {
+			return fmt.Errorf("--local-auth=generated cannot be combined with --local-password-file")
+		}
+		return nil
+	case "file":
+		if s.str("local-password-file") == "" {
+			return fmt.Errorf("--local-auth=file requires --local-password-file")
+		}
+		return nil
+	case "passwordless":
+	default:
+		return fmt.Errorf("unknown local authentication mode %q", s.str("local-auth"))
 	}
 	if !s.yes("auto-entra-authn") {
 		return fmt.Errorf("passwordless mode requires --auto-entra-authn")
