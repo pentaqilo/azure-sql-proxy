@@ -54,9 +54,6 @@ Anyone with the local password can use the configured Azure identity. Use separa
 ## Common setups
 
 ```sh
-# Private endpoint through SOCKS5, with the Azure Identity default credential chain
-./azure-sql-proxy example-sql.database.windows.net --private-ip --socks5 127.0.0.1:1080
-
 # Default DNS and Entra authentication
 ./azure-sql-proxy example-sql.database.windows.net
 
@@ -67,7 +64,21 @@ Anyone with the local password can use the configured Azure identity. Use separa
 ./azure-sql-proxy doctor example-sql.database.windows.net --private-ip --remote-ip 192.168.42.17
 ```
 
-Specify the logical server FQDN or `subscription:resource-group:server`. With a FQDN and private routing, Azure CLI looks up the A record in Azure Private DNS at startup. The proxy expects one visible SQL private DNS zone and one private IPv4 address. With a resource identifier, Azure CLI discovers the server and its approved endpoint in the specified resource group. A failed private lookup stops startup. SOCKS5 carries SQL traffic only. TLS and LOGIN7 retain the logical hostname.
+### Do I need `--remote-ip` with `--private-ip`?
+
+**No.** With `--private-ip` and a logical server FQDN, the proxy automatically looks up the private IP at startup through Azure CLI. Sign in with `az login` first. The default lookup requires access to one visible `privatelink.database.windows.net` zone in the selected subscription and a single private IPv4 address for the server.
+
+```sh
+# Automatic private IP discovery, with SQL traffic routed through SOCKS5
+./azure-sql-proxy example-sql.database.windows.net --private-ip --socks5 127.0.0.1:1080
+
+# Manual override when the private IP is known or Azure CLI is unavailable
+./azure-sql-proxy example-sql.database.windows.net --private-ip --remote-ip 192.168.42.17
+```
+
+With a FQDN, `--remote-ip` skips discovery. Keeping `--private-ip` also rejects a public override. If private discovery fails, startup stops without falling back to a public address. Restart the proxy to pick up a changed DNS record.
+
+With `subscription:resource-group:server` instead of a FQDN, Azure CLI looks up the server and its approved private endpoint in the specified resource group. SOCKS5 carries SQL traffic only. TLS and LOGIN7 retain the logical hostname.
 
 `doctor` checks transport and TLS. In Entra mode it tries to log in to the server default database. This can fail for a user with access only to a specific database. Test that database directly with your SQL client.
 
@@ -97,10 +108,10 @@ An `unset` default means the proxy has no explicit value for that option.
 | `--max-sigterm-delay` | Maximum wait for sessions to finish after shutdown starts. | `30s` |
 | `--port` | First local SQL port. Additional servers use consecutive ports. | `1433` |
 | `--private-endpoint-id` | Select an approved endpoint by resource ID for subscription:group:server. | `unset` |
-| `--private-ip` | Require a private destination and discover it when no IP is supplied. | `false` |
+| `--private-ip` | Automatically discover the private destination unless `--remote-ip` is set. Reject public IPs. | `false` |
 | `--prometheus` | Serve Prometheus metrics at /metrics. | `false` |
 | `--quiet` | Log only errors. Takes precedence over debug logging. | `false` |
-| `--remote-ip` | Dial this IP instead of discovering it. TLS still uses the server FQDN. | `unset` |
+| `--remote-ip` | Optional IP override. With a FQDN, skip discovery and keep the hostname for TLS. | `unset` |
 | `--remote-port` | Destination SQL port. | `1433` |
 | `--run-connection-test` | Check upstream connectivity before listening. In Entra mode also try login. | `false` |
 | `--socks5-password-file` | Path to the SOCKS5 password file. | `unset` |
