@@ -1,20 +1,15 @@
 # Azure SQL Proxy
 
-## Quick start with Azure SQL through SOCKS5
-
-**Prerequisites**
-
-The bastion must be in the private network containing the Azure SQL Private Endpoint (Private Link), or in a connected network with a route to it. It must be able to reach the endpoint’s private IP on TCP port 1433.
-
-**Start SOCKS5 first.** If your SOCKS5 proxy is already running on `127.0.0.1:1055`, skip this command. Otherwise, replace the SSH user and bastion hostname and keep this terminal open.
-
-```sh
-ssh -N -D 127.0.0.1:1055 -o ExitOnForwardFailure=yes user@bastion.example.com
+```mermaid
+flowchart LR
+    Client["Local SQL client"] -->|"localhost:11433"| Proxy["Azure SQL Proxy"]
+    Proxy -->|"SOCKS5"| Bastion["SSH bastion"]
+    Bastion -->|"Private Link"| DB["Private Azure SQL"]
 ```
 
-In another terminal, run `az login` if needed. Replace the sample SQL server and database names below.
+**Prerequisites** — The bastion must reach the SQL private endpoint on TCP 1433. Keep [SOCKS5](#start-socks5) running on `127.0.0.1:1055` and sign in with `az login`.
 
-**1. Start the proxy**
+**Start the proxy** · Replace `example-sql` with your server name.
 
 ```sh
 ./azure-sql-proxy example-sql.database.windows.net \
@@ -25,62 +20,27 @@ In another terminal, run `az login` if needed. Replace the sample SQL server and
   --local-tls=off
 ```
 
-**2. Connect with DBeaver or Microsoft JDBC**
+**DBeaver / JDBC** · Replace `example-db` with your database name.
 
 ```text
 jdbc:sqlserver://127.0.0.1:11433;databaseName=example-db;encrypt=false;trustServerCertificate=false;
 ```
 
-Choose **SQL Server Authentication**. Enter the `username` from the proxy’s `Local client login` line (usually your Azure CLI email). **Leave the password empty** and clear any saved password.
+Select **SQL Server Authentication**, use your Azure CLI email and **leave the password blank**.
 
-This example uses plaintext on trusted loopback only. Local processes can use your Entra identity. The proxy verifies TLS to Azure SQL.
+Use this example only on a trusted machine. Local traffic is plaintext. The proxy verifies TLS to Azure SQL.
 
-[Network diagram](#private-azure-sql-through-an-ssh-bastion) · [Downloads](#downloads) · [YAML example](examples/config.yaml) · [Private IP discovery](#how-private-ip-discovery-works) · [Parameters](#parameters)
+[Downloads](#downloads) · [YAML example](examples/config.yaml) · [Private IP discovery](#how-private-ip-discovery-works) · [Parameters](#parameters)
 
-## Connection paths
+### Start SOCKS5
 
-### Private Azure SQL through an SSH bastion
+If you need a tunnel, replace the SSH user and hostname and keep this terminal open.
 
-The [quick start](#quick-start-with-azure-sql-through-socks5) uses the solid path below. The dotted path shows Azure CLI requests outside the SSH tunnel. Addresses are examples.
-
-```mermaid
-flowchart TB
-    subgraph Local["Local machine"]
-        Client["DBeaver / JDBC"] -->|"Plaintext TDS on loopback"| Proxy["azure-sql-proxy · 127.0.0.1:11433"]
-        Proxy -->|"SOCKS5 CONNECT to 10.20.2.4:1433"| SSH["SSH client · SOCKS5 on 127.0.0.1:1055"]
-        Proxy -.->|"Discover IP and request token"| CLI["Azure CLI"]
-    end
-
-    subgraph Azure["Azure cloud"]
-        subgraph VNet["Virtual network · 10.20.0.0/16"]
-            subgraph Jump["Bastion subnet · 10.20.1.0/24"]
-                Bastion["Linux jump host · sshd"]
-            end
-            subgraph Private["Private Endpoint subnet · 10.20.2.0/24"]
-                PE["Azure SQL Private Endpoint · 10.20.2.4"]
-            end
-            Bastion -->|"VNet route · TCP 1433"| PE
-        end
-        SQL["Azure SQL Database<br/>example-sql.database.windows.net<br/>Public network access disabled"]
-        PE -->|"Azure Private Link"| SQL
-        ARM["Azure Resource Manager<br/>Private DNS and endpoint metadata"]
-        Entra["Microsoft Entra ID<br/>SQL access token"]
-    end
-
-    SSH -->|"SSH tunnel · TCP 22"| Bastion
-    CLI -.->|"HTTPS 443"| ARM
-    CLI -.->|"HTTPS 443"| Entra
-
-    classDef localNode fill:#e0f2fe,stroke:#0369a1,color:#0c4a6e
-    classDef networkNode fill:#dcfce7,stroke:#15803d,color:#14532d
-    classDef serviceNode fill:#ede9fe,stroke:#7c3aed,color:#4c1d95
-    class Client,Proxy,SSH,CLI localNode
-    class Bastion,PE networkNode
-    class SQL,ARM,Entra serviceNode
+```sh
+ssh -N -D 127.0.0.1:1055 -o ExitOnForwardFailure=yes user@bastion.example.com
 ```
 
-- **Network access.** Allow SSH from your machine to the jump host and TCP 1433 from the jump host to the endpoint. The endpoint’s network interface lives in the subnet. Azure SQL is a managed service outside the VNet.
-- **Encryption.** The proxy verifies TLS against the SQL hostname across the entire route to Azure SQL. SSH adds encryption between the local SSH client and the jump host. Only the local DBeaver connection uses plaintext in this example.
+## Other connection paths
 
 ### Direct Azure SQL connection
 
