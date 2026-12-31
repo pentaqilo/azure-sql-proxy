@@ -34,10 +34,12 @@ az login
 **3. Connect with DBeaver or JDBC** · Replace `example-db` with your database name.
 
 ```text
-jdbc:sqlserver://127.0.0.1:11433;databaseName=example-db;encrypt=false;trustServerCertificate=false;
+jdbc:sqlserver://127.0.0.1:11433;databaseName=example-db;user=user@example.com;password=;encrypt=false;trustServerCertificate=false;
 ```
 
-Select **SQL Server Authentication**, use your Azure CLI email and **leave the password blank**.
+Replace `user@example.com` with **your local proxy login**. By default this is your Azure CLI sign-in email. Copy the exact `username` from the `Local client login` startup message if it differs. In DBeaver, choose **SQL Server Authentication** and leave the password blank.
+
+The proxy checks the local username and connects to Azure SQL using the Entra identity from `az login`. Changing `user=` cannot switch the Azure identity. [MySQL and PostgreSQL use database logins](#mysql-and-postgresql-clients).
 
 Use this example only on a trusted machine. Local traffic is plaintext. The proxy verifies TLS to Azure SQL.
 
@@ -112,7 +114,7 @@ flowchart LR
 
 ## Downloads
 
-Choose a ZIP or tar.gz archive from the [latest release](https://github.com/pentaqilo/azure-sql-proxy/releases/latest). For macOS, use `darwin_arm64` on Apple silicon and `darwin_amd64` on Intel. Linux builds support AMD64 and ARM64. For Windows, use `windows_amd64`. Verify the archive against `SHA256SUMS` before extracting it. Prebuilt binaries do not require Go.
+Download the [latest release](https://github.com/pentaqilo/azure-sql-proxy/releases/latest) in `.zip` format for Windows or `.tar.gz` for macOS and Linux. For macOS, use `darwin_arm64` on Apple silicon and `darwin_amd64` on Intel. Linux builds support AMD64 and ARM64. For Windows, use `windows_amd64`. Verify the archive against `SHA256SUMS` before extracting it. Prebuilt binaries do not require Go.
 
 ## Build and run
 
@@ -221,6 +223,17 @@ Azure discovery needs a signed-in Azure CLI with read permissions. FQDN lookup c
 
 ### MySQL and PostgreSQL clients
 
+Start the proxy, then connect your client to its local port. **Use your database login.** The proxy forwards the native connection unchanged, so the database checks your credentials.
+
+| Engine | Username in the client | Password in the client |
+|---|---|---|
+| MySQL | MySQL account name or provisioned Entra alias | Account password or a [MySQL Entra access token](https://learn.microsoft.com/en-us/azure/mysql/security/security-how-to-entra) |
+| PostgreSQL | PostgreSQL role name, including the exact mapped Entra user or group role when applicable | Role password or a [PostgreSQL Entra access token](https://learn.microsoft.com/azure/postgresql/flexible-server/security-entra-configure) |
+
+The local-port workflow is similar to Google Cloud SQL Auth Proxy. Google also offers automatic IAM login for [MySQL](https://docs.cloud.google.com/sql/docs/mysql/iam-authentication) and [PostgreSQL](https://docs.cloud.google.com/sql/docs/postgres/iam-authentication). This proxy has no equivalent to `--auto-iam-authn` for these engines. Running `az login` alone does not enable a blank password. For Entra authentication, configure the client to obtain a token or supply a fresh token as the password over verified TLS.
+
+Replace `example` in the client commands below with your database name and login as appropriate. Start the matching proxy in a separate terminal.
+
 ```sh
 ./azure-sql-proxy example-mysql.mysql.database.azure.com --port 13306
 ./azure-sql-proxy example-postgres.postgres.database.azure.com --port 15432
@@ -319,8 +332,8 @@ Precedence from highest to lowest is CLI, environment, instance settings, global
 Release images for Linux AMD64 and ARM64 are published to GitHub Container Registry. Use a fixed version for reproducible deployments. The latest stable release also gets the `latest` tag.
 
 ```sh
-docker pull ghcr.io/pentaqilo/azure-sql-proxy:0.3.0
-docker run --rm ghcr.io/pentaqilo/azure-sql-proxy:0.3.0 --version
+docker pull ghcr.io/pentaqilo/azure-sql-proxy:0.4.0
+docker run --rm ghcr.io/pentaqilo/azure-sql-proxy:0.4.0 --version
 ```
 
 To build from source and run locally:

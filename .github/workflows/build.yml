@@ -72,6 +72,7 @@ jobs:
         with:
           go-version-file: go.mod
       - name: Compile and package
+        id: package
         env:
           GOOS: ${{ matrix.os }}
           GOARCH: ${{ matrix.arch }}
@@ -83,16 +84,24 @@ jobs:
           mkdir package
           go build -mod=readonly -trimpath -ldflags="-s -w -X main.version=$GITHUB_SHA" -o "package/azure-sql-proxy$suffix" .
           cp -R LICENSE README.md ADR.md examples package/
-          tar -czf "$name.tar.gz" -C package .
-          (cd package && zip -qr "../$name.zip" .)
-          sha256sum "$name.tar.gz" "$name.zip" > "$name.sha256"
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+          if [ "$GOOS" = windows ]; then
+            archive="$name.zip"
+            (cd package && zip -qr "../$archive" .)
+          else
+            archive="$name.tar.gz"
+            tar -czf "$archive" -C package .
+          fi
+          sha256sum "$archive" > "$archive.sha256"
+          echo "archive=$archive" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: azure-sql-proxy-${{ matrix.os }}-${{ matrix.arch }}
-          path: |
-            azure-sql-proxy-*.tar.gz
-            azure-sql-proxy-*.zip
-            azure-sql-proxy-*.sha256
+          archive: false
+          path: ${{ steps.package.outputs.archive }}
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          archive: false
+          path: ${{ steps.package.outputs.archive }}.sha256
           if-no-files-found: error
 
   docker:
@@ -122,9 +131,9 @@ jobs:
             sleep 1
           done
           docker logs proxy-check 2>&1 | grep listening
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: azure-sql-proxy-oci
+          archive: false
           path: ${{ runner.temp }}/proxy.oci.tar
           if-no-files-found: error
 
