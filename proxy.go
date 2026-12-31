@@ -21,7 +21,6 @@ type instance struct {
 	roots                           *x509.CertPool
 	dial                            proxy.ContextDialer
 	auth                            *identity
-	db                              string
 	limit                           int
 }
 
@@ -112,7 +111,7 @@ func (p *instance) serve(c net.Conn) error {
 		return e
 	}
 	defer remote.Close()
-	request, e := login(b, p.host, p.db, token, echo)
+	request, e := login(b, p.host, token, echo)
 	if e != nil {
 		return e
 	}
@@ -239,7 +238,7 @@ func (p *instance) probe(c net.Conn, token string, echo bool) error {
 	le.PutUint32(b[4:], 0x74000004)
 	le.PutUint32(b[8:], 4096)
 	b[24], b[25] = 0xe0, 3
-	req, e := login(b, p.host, p.db, token, echo)
+	req, e := login(b, p.host, token, echo)
 	if e != nil {
 		return e
 	}

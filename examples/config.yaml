@@ -1,6 +1,5 @@
-# Replace the sample server and database before use.
+# Replace the sample server before use.
 server: example-sql.database.windows.net
-database: example-db
 address: 127.0.0.1
 port: 11433
 auto-entra-authn: true

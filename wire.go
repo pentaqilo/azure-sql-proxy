@@ -160,28 +160,20 @@ func authorize(b []byte, password string) bool {
 	}
 	return e == nil && err == nil && bytes.Equal(u, wide("azure")) && subtle.ConstantTimeCompare(want, p) == 1 && len(want) > 0
 }
-func login(b []byte, host, db, token string, echo bool) ([]byte, error) {
+func login(b []byte, host, token string, echo bool) ([]byte, error) {
 	if len(b) < 94 || int(le.Uint32(b)) != len(b) || b[7] != 0x74 || b[25]&128 != 0 || b[27]&1 != 0 {
 		return nil, bad
 	}
 	if token == "" {
-		out := bytes.Clone(b)
-		for _, i := range []int{52, 68} {
-			s := host
-			if i == 68 {
-				s = db
-				if le.Uint16(b[70:]) != 0 || s == "" {
-					continue
-				}
-			}
-			if len(out) > 65535 {
-				return nil, bad
-			}
-			v := wide(s)
-			le.PutUint16(out[i:], uint16(len(out)))
-			le.PutUint16(out[i+2:], uint16(len(v)/2))
-			out = append(out, v...)
+		// Only rewrite the logical server. Keep the client's database field intact.
+		if len(b) > 65535 {
+			return nil, bad
 		}
+		out := bytes.Clone(b)
+		server := wide(host)
+		le.PutUint16(out[52:], uint16(len(out)))
+		le.PutUint16(out[54:], uint16(len(server)/2))
+		out = append(out, server...)
 		le.PutUint32(out, uint32(len(out)))
 		return out, nil
 	}
@@ -209,10 +201,6 @@ func login(b []byte, host, db, token string, echo bool) ([]byte, error) {
 			out = append(out, 0, 0, 0, 0)
 			le.PutUint16(out[58:], 4)
 			continue
-		case 68:
-			if len(v) == 0 {
-				v = wide(db)
-			}
 		}
 		le.PutUint16(out[i+2:], uint16(len(v)/2))
 		out = append(out, v...)

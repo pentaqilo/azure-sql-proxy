@@ -16,11 +16,11 @@ Install Go matching [go.mod](go.mod). For the example below, install Azure CLI a
 go build -trimpath -o azure-sql-proxy .
 az login
 ./azure-sql-proxy example-sql.database.windows.net \
-  --port 11433 --database example-db \
+  --port 11433 \
   --auto-entra-authn --credential-source azure-cli
 ```
 
-Replace the example hostname and database. On Windows build with `go build -o azure-sql-proxy.exe .` and run `.\azure-sql-proxy.exe` from PowerShell. Use one line for the arguments.
+Replace the example hostname. Select the database in your SQL client. On Windows build with `go build -o azure-sql-proxy.exe .` and run `.\azure-sql-proxy.exe` from PowerShell. Use one line for the arguments.
 
 ### Connect a SQL client
 
@@ -43,7 +43,7 @@ Trust the generated `ca.pem` once in each client. The proxy leaves system trust 
 keytool -importcert -alias azure-sql-proxy -file ca.pem -keystore proxy.p12 -storetype PKCS12
 ```
 
-Keep the listener on loopback. Anyone with the local password can use the configured Azure identity. The default database does not restrict which databases that identity can access. Use separate password files for different trust boundaries. Protect the state directory and never commit it. Running `cert rotate` replaces the CA and server credentials. Restart the proxy and update client trust afterwards.
+Keep the listener on loopback. Anyone with the local password can use the configured Azure identity. The proxy forwards the database selected by the client. If the client omits it, the server chooses its default. Use separate password files for different trust boundaries. Protect the state directory and never commit it. Running `cert rotate` replaces the CA and server credentials. Restart the proxy and update client trust afterwards.
 
 ## Routing and authentication
 
@@ -51,7 +51,7 @@ Keep the listener on loopback. Anyone with the local password can use the config
 - Add `--socks5 127.0.0.1:1080` to route SQL traffic via SOCKS5. The proxy retains the logical FQDN for TLS verification and LOGIN7. Azure CLI and token requests use their own network connections.
 - Supply `--remote-ip` to skip DNS discovery for a logical FQDN. With `--dns-mode local` the local resolver supplies the address. Resource identifiers of the form `subscription:resource-group:server` use Azure CLI for discovery in the specified group.
 - Without `--auto-entra-authn`, use SQL credentials for the remote server. In Entra mode the supported credential source names are `default`, `azure-cli`, `environment`, `managed-identity`, `workload-identity`, `interactive` and `device-code`. Support for individual sources has not been validated in every environment.
-- Run `doctor` before the server argument with the same options to check transport and TLS. In Entra mode it also tries to log in. A token alone does not establish database access.
+- Run `doctor` before the server argument with the same options to check transport and TLS. In Entra mode it tries to log in to the server default database. This can fail for a user with access only to a specific database. Test that database directly with your SQL client.
 
 ## Configuration
 

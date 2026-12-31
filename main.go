@@ -54,7 +54,7 @@ func configs() []settings {
 	for _, k := range strings.Fields("private-ip auto-entra-authn structured-logs quiet debug-logs run-connection-test health-check prometheus version") {
 		flag.Bool(k, false, k)
 	}
-	for _, k := range strings.Fields("config-file address port remote-port remote-ip private-endpoint-id database subscription tenant-id socks5 socks5-username socks5-password-file dns-mode credential-source local-auth local-password-file tls-cert tls-key max-connections connect-timeout idle-timeout http-address http-port max-sigterm-delay") {
+	for _, k := range strings.Fields("config-file address port remote-port remote-ip private-endpoint-id subscription tenant-id socks5 socks5-username socks5-password-file dns-mode credential-source local-auth local-password-file tls-cert tls-key max-connections connect-timeout idle-timeout http-address http-port max-sigterm-delay") {
 		flag.String(k, "", k)
 	}
 	flag.Parse()
@@ -135,7 +135,7 @@ func configs() []settings {
 	return rows
 }
 func setup(s settings) *instance {
-	p := &instance{timeout: s.duration("connect-timeout"), idle: s.duration("idle-timeout"), db: s.str("database"), limit: s.num("max-connections")}
+	p := &instance{timeout: s.duration("connect-timeout"), idle: s.duration("idle-timeout"), limit: s.num("max-connections")}
 	switch s.str("dns-mode") {
 	case "arm":
 	case "proxy":
@@ -276,7 +276,7 @@ func main() {
 				check(e)
 				slog.Info("Entra token OK")
 				check(p.probe(c, token, echo))
-				slog.Info("SQL LOGINACK OK", "database", p.db)
+				slog.Info("SQL LOGINACK OK (server default database)")
 			}
 			c.Close()
 			cancel()

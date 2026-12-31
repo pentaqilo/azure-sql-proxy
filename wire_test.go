@@ -40,7 +40,7 @@ func FuzzLogin(f *testing.F) {
 		if len(b) >= 94 {
 			le.PutUint32(b, uint32(len(b)))
 			b[7] = 0x74
-			login(b, "localhost", "db", "fake", true)
+			login(b, "localhost", "fake", true)
 		}
 	})
 }
@@ -150,6 +150,33 @@ func TestMalformed(t *testing.T) {
 	for _, b := range [][]byte{{0xae}, {0xe3, 255, 255}, {0xae, 2, 255, 255, 255, 255}, {0xfd}} {
 		if _, _, e := response(b, true); e == nil {
 			t.Fatal(b)
+		}
+	}
+}
+
+func TestLoginPreservesClientDatabase(t *testing.T) {
+	for _, name := range []string{"", "client_choice", "Łódź_🌍"} {
+		for _, token := range []string{"", "test-token"} {
+			input := make([]byte, 94)
+			input[7] = 0x74
+			expected := wide(name)
+			le.PutUint16(input[68:], uint16(len(input)))
+			le.PutUint16(input[70:], uint16(len(expected)/2))
+			input = append(input, expected...)
+			le.PutUint32(input, uint32(len(input)))
+			host := "example.database.windows.net"
+			out, err := login(input, host, token, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := field(out, 68)
+			if err != nil || !bytes.Equal(got, expected) {
+				t.Fatalf("database %q changed, Entra=%t: %v", name, token != "", err)
+			}
+			server, err := field(out, 52)
+			if err != nil || !bytes.Equal(server, wide(host)) {
+				t.Fatal("logical server missing")
+			}
 		}
 	}
 }
