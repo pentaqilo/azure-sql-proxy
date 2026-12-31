@@ -10,7 +10,7 @@ Choose a ZIP or tar.gz archive from the [latest release](https://github.com/pent
 
 ## Build and run
 
-**Defaults on main** — Microsoft Entra authentication is on. Private routing is off unless you pass `--private-ip`. With the published 0.0.2 binaries and image, also pass `--auto-entra-authn` to enable Entra authentication. The new switch syntax below applies to builds from main.
+Microsoft Entra authentication is on by default. Use `--private-ip` for private routing. See the [parameter table](#parameters) for all options.
 
 Install Go matching [go.mod](go.mod). For the example below, install Azure CLI and sign in with an identity that has access **inside the database**. Azure resource management roles alone do not grant SQL access.
 
@@ -26,7 +26,7 @@ Replace the example hostname. Omit `--private-ip` to use normal DNS resolution. 
 
 ### Connect a SQL client
 
-On main, start the proxy and choose a local session password at the terminal prompt. Use a separate password from your Azure account. The proxy keeps it in memory. For non-interactive Entra sessions use `AZSQL_PROXY_LOCAL_PASSWORD` or `--local-password-file`. No certificate installation, trust store or state directory is required for the default localhost setup.
+Start the proxy and choose a local session password at the terminal prompt. Use a separate password from your Azure account. The proxy keeps it in memory. For non-interactive Entra sessions use `AZSQL_PROXY_LOCAL_PASSWORD` or `--local-password-file`. No certificate installation, trust store or state directory is required for the default localhost setup.
 
 | DBeaver / Microsoft JDBC setting | Value |
 |---|---|
@@ -73,67 +73,53 @@ Specify the logical server FQDN or `subscription:resource-group:server`. With a 
 
 ## Parameters
 
-Run `azure-sql-proxy --help` for the CLI reference. Boolean options accept `on`, `off`, `true` and `false` in any letter case. Use either an equals sign or a space. A bare flag enables the option. For example, `--debug-logs`, `--debug-logs=on` and `--debug-logs true` are equivalent. Use `--debug-logs off` to override a setting from a file.
+Pass one or more server names as positional arguments. Use `--help` to print the CLI reference. Boolean flags accept `on`, `off`, `true` and `false`. A bare flag enables the option. For example, `--private-ip`, `--private-ip=on` and `--private-ip true` are equivalent. Use `--private-ip off` to override a configuration file.
 
+An `unset` default means the proxy has no explicit value for that option.
 
-### SQL listener and routing
-
-| Parameter | Default | Description |
+| Parameter | Description | Default value |
 |---|---|---|
-| `--address` | `127.0.0.1` | Local SQL listener address. |
-| `--port` | `1433` | First local SQL port. Additional servers use consecutive ports. |
-| `--remote-port` | `1433` | Destination SQL port. |
-| `--private-ip` | `false` | Require a private destination and discover it when no IP is supplied. |
-| `--remote-ip` | `unset` | Dial this IP instead of discovering it. TLS still uses the server FQDN. |
-| `--private-endpoint-id` | `unset` | Select an approved endpoint by resource ID for subscription:group:server. |
-| `--dns-mode` | `auto` | Resolution policy: auto, arm, local or proxy. |
-| `--subscription` | `unset` | Override the Azure CLI subscription for resource or private DNS lookups. |
-| `--socks5` | `unset` | SOCKS5 host:port for SQL traffic. Omit for a direct connection. |
-| `--socks5-username` | `unset` | SOCKS5 username. Requires a password file. |
-| `--socks5-password-file` | `unset` | Path to the SOCKS5 password file. |
+| `--address` | Local SQL listener address. | `127.0.0.1` |
+| `--auto-entra-authn` | Authenticate upstream with Entra. Disable to pass through SQL credentials. | `true` |
+| `--config-file` | Path to a YAML, JSON or TOML configuration file. | `unset` |
+| `--connect-timeout` | Time allowed for connection setup and login. Must be positive. | `15s` |
+| `--credential-source` | Azure Identity credential source for Entra authentication. | `default` |
+| `--debug-logs` | Include diagnostic logs. | `false` |
+| `--dns-mode` | Resolution policy: auto, arm, local or proxy. | `auto` |
+| `--health-check` | Serve /startup, /readiness and /liveness over HTTP. | `false` |
+| `--http-address` | Bind address for the optional HTTP endpoints. | `127.0.0.1` |
+| `--http-port` | Port shared by health checks and metrics. | `9090` |
+| `--idle-timeout` | Close inactive sessions after this duration. Zero disables the timeout. | `0s` |
+| `--local-auth` | Prompt for a local password or use AZSQL_PROXY_LOCAL_PASSWORD. Choose file for an existing password file or generated for a persistent random password. | `session` |
+| `--local-password-file` | Read the local Entra proxy password from this file. Required in file mode. | `unset` |
+| `--local-tls` | Encrypt client connections. Off is allowed only on loopback. Azure TLS is always verified. | `true` |
+| `--max-connections` | Maximum simultaneous connections per listener. | `100` |
+| `--max-sigterm-delay` | Maximum wait for sessions to finish after shutdown starts. | `30s` |
+| `--port` | First local SQL port. Additional servers use consecutive ports. | `1433` |
+| `--private-endpoint-id` | Select an approved endpoint by resource ID for subscription:group:server. | `unset` |
+| `--private-ip` | Require a private destination and discover it when no IP is supplied. | `false` |
+| `--prometheus` | Serve Prometheus metrics at /metrics. | `false` |
+| `--quiet` | Log only errors. Takes precedence over debug logging. | `false` |
+| `--remote-ip` | Dial this IP instead of discovering it. TLS still uses the server FQDN. | `unset` |
+| `--remote-port` | Destination SQL port. | `1433` |
+| `--run-connection-test` | Check upstream connectivity before listening. In Entra mode also try login. | `false` |
+| `--socks5-password-file` | Path to the SOCKS5 password file. | `unset` |
+| `--socks5-username` | SOCKS5 username. Requires a password file. | `unset` |
+| `--socks5` | SOCKS5 host:port for SQL traffic. Omit for a direct connection. | `unset` |
+| `--structured-logs` | Write JSON logs to stderr. | `false` |
+| `--subscription` | Override the Azure CLI subscription for resource or private DNS lookups. | `unset` |
+| `--tenant-id` | Tenant ID for credential sources that support tenant selection. | `unset` |
+| `--tls-cert` | Local TLS certificate chain in PEM format. Supply with --tls-key. | `unset` |
+| `--tls-key` | Local TLS private key in PEM format. Supply with --tls-cert. | `unset` |
+| `--version` | Print the version and exit. | `false` |
+
+### Usage notes
 
 By default, `auto` passes the FQDN to the configured SOCKS5 proxy or uses direct DNS. `local` uses the system resolver for FQDNs. `arm` forces Azure discovery. `proxy` requires SOCKS5. With `--private-ip`, the proxy checks the destination IP before connecting through SOCKS5. An explicit `--remote-ip` takes precedence for FQDNs.
 
-### Authentication and certificates
-
-| Parameter | Default | Description |
-|---|---|---|
-| `--auto-entra-authn` | `true` | Authenticate upstream with Entra. Disable to pass through SQL credentials. |
-| `--credential-source` | `default` | Azure Identity credential source for Entra authentication. |
-| `--tenant-id` | `unset` | Tenant ID for credential sources that support tenant selection. |
-| `--local-auth` | `session` | Prompt for a local password or use AZSQL_PROXY_LOCAL_PASSWORD. Choose file for an existing password file or generated for a persistent random password. |
-| `--local-password-file` | `unset` | Read the local Entra proxy password from this file. Required in file mode. |
-| `--local-tls` | `true` | Encrypt client connections. Off is allowed only on loopback. Azure TLS is always verified. |
-| `--tls-cert` | `unset` | Local TLS certificate chain in PEM format. Supply with --tls-key. |
-| `--tls-key` | `unset` | Local TLS private key in PEM format. Supply with --tls-cert. |
-
 Credential sources are `default` (Azure Identity credential chain), `azure-cli`, `environment`, `managed-identity`, `workload-identity`, `interactive` and `device-code`. Choose `azure-cli` to use the account from `az login` explicitly. Allow a longer connection timeout for interactive sign-in. In Entra mode, local password files must be private. For a persistent local CA, explicitly run `cert init`, supply its server.pem and server.key with the TLS flags, and trust its ca.pem in your client. The optional `cert status`, `cert export` and `cert rotate` commands only manage this persistent CA.
 
-### Configuration and connection limits
-
-| Parameter | Default | Description |
-|---|---|---|
-| `--config-file` | `unset` | Path to a YAML, JSON or TOML configuration file. |
-| `--max-connections` | `100` | Maximum simultaneous connections per listener. |
-| `--connect-timeout` | `15s` | Time allowed for connection setup and login. Must be positive. |
-| `--idle-timeout` | `0s` | Close inactive sessions after this duration. Zero disables the timeout. |
-| `--max-sigterm-delay` | `30s` | Maximum wait for sessions to finish after shutdown starts. |
-| `--run-connection-test` | `false` | Check upstream connectivity before listening. In Entra mode also try login. |
-
 Use Go durations such as `500ms`, `30s` or `2m`. Multiple positional servers use consecutive ports. To pin one port, quote the argument, for example `'example-sql.database.windows.net?port=11433'`.
-
-### Logs and monitoring
-
-| Parameter | Default | Description |
-|---|---|---|
-| `--structured-logs` | `false` | Write JSON logs to stderr. |
-| `--debug-logs` | `false` | Include diagnostic logs. |
-| `--quiet` | `false` | Log only errors. Takes precedence over debug logging. |
-| `--health-check` | `false` | Serve /startup, /readiness and /liveness over HTTP. |
-| `--prometheus` | `false` | Serve Prometheus metrics at /metrics. |
-| `--http-address` | `127.0.0.1` | Bind address for the optional HTTP endpoints. |
-| `--http-port` | `9090` | Port shared by health checks and metrics. |
-| `--version` | `false` | Print the version and exit. |
 
 HTTP endpoints are disabled unless health checks or metrics are enabled. Health checks report process status, not database access. Logging, HTTP and shutdown settings apply to the process and use the first instance's effective settings.
 
@@ -148,8 +134,8 @@ Precedence from highest to lowest is CLI, environment, instance settings, global
 Release images for Linux AMD64 and ARM64 are published to GitHub Container Registry. Use a fixed version for reproducible deployments. The latest stable release also gets the `latest` tag.
 
 ```sh
-docker pull ghcr.io/pentaqilo/azure-sql-proxy:0.0.2
-docker run --rm ghcr.io/pentaqilo/azure-sql-proxy:0.0.2 --version
+docker pull ghcr.io/pentaqilo/azure-sql-proxy:0.0.3
+docker run --rm ghcr.io/pentaqilo/azure-sql-proxy:0.0.3 --version
 ```
 
 To build from source and run locally:
@@ -165,7 +151,7 @@ docker run --rm -p 127.0.0.1:11433:11433 \
 
 This example uses SQL authentication and local TLS. Plaintext mode cannot bind to the container wildcard address. The non-root image contains no shell or Azure CLI. Use a logical FQDN and explicit `--remote-ip` for private endpoints in the container. For Entra use a container-compatible credential source such as managed identity and provide a protected local password file. Only expose the container to trusted networks. Container loopback is separate from the host.
 
-## Development and releases
+## Development
 
 ```sh
 go vet ./...
@@ -173,8 +159,6 @@ go test -race ./...
 ```
 
 The JDBC test requires JDK 21 and `JDBC_JAR` pointing to the Microsoft JDBC driver. See [GitHub Actions](.github/workflows/build.yml) for the pinned download and SHA-256 verification. Tests require no Azure credentials.
-
-Pushes and pull requests run native tests on Linux, Windows and macOS. CI uploads checksummed binaries for Linux and macOS on AMD64 and ARM64, Windows on AMD64, and a multi-platform OCI archive for Linux AMD64 and ARM64. Pull request builds do not publish images. Release builds authenticate to GHCR using the workflow token. Pushing a version tag such as `0.0.2` or `v0.1.0` triggers a GitHub Release with GoReleaser, checksums and SBOMs after the builds succeed.
 
 The proxy targets TDS 7.4 and TLS 1.2 with Azure SQL connection policy Proxy. Redirect, MARS, TDS 8 and Strict encryption are unsupported. See [architecture notes](ADR.md).
 

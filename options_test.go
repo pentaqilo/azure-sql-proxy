@@ -96,14 +96,36 @@ func TestOptionsDocumented(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, o := range options {
-		initial := fmt.Sprint(o.initial)
-		if initial == "" {
-			initial = "unset"
+	_, table, found := strings.Cut(string(doc), "| Parameter | Description | Default value |")
+	if !found {
+		t.Fatal("missing README parameter table")
+	}
+	table, _, _ = strings.Cut(table, "\n\n")
+	defaults := make(map[string]string)
+	for _, line := range strings.Split(table, "\n") {
+		if !strings.HasPrefix(line, "| `--") {
+			continue
 		}
-		row := fmt.Sprintf("| `--%s` | `%s` |", o.name, initial)
-		if !strings.Contains(string(doc), row) {
-			t.Errorf("missing README default for %s", o.name)
+		cells := strings.Split(line, "|")
+		if len(cells) != 5 || strings.TrimSpace(cells[2]) == "" {
+			t.Fatalf("invalid parameter row: %s", line)
+		}
+		name := strings.Trim(cells[1], " `")
+		if _, duplicate := defaults[name]; duplicate {
+			t.Fatalf("duplicate parameter: %s", name)
+		}
+		defaults[name] = strings.Trim(cells[3], " `")
+	}
+	if len(defaults) != len(options) {
+		t.Errorf("got %d documented flags, want %d", len(defaults), len(options))
+	}
+	for _, o := range options {
+		want := fmt.Sprint(o.initial)
+		if want == "" {
+			want = "unset"
+		}
+		if got := defaults["--"+o.name]; got != want {
+			t.Errorf("--%s README default %q, want %q", o.name, got, want)
 		}
 	}
 }
