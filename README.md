@@ -12,9 +12,15 @@ flowchart LR
     style Cloud fill:transparent,stroke:#5396cf,stroke-width:2px,stroke-dasharray:2 4
 ```
 
-**Prerequisites** — The bastion must reach the SQL private endpoint on TCP 1433. Keep [SOCKS5](#start-socks5) running on `127.0.0.1:1055` and sign in with `az login`.
+**Prerequisites** — The bastion must reach the SQL private endpoint on TCP 1433. Keep [SOCKS5](#start-socks5) running on `127.0.0.1:1055`.
 
-**Start the proxy** · Replace `example-sql` with your server name.
+**1. Sign in with Azure CLI** · Use an account with access to the database.
+
+```sh
+az login
+```
+
+**2. Start the proxy** · Replace `example-sql` with your server name.
 
 ```sh
 ./azure-sql-proxy example-sql.database.windows.net \
@@ -25,7 +31,7 @@ flowchart LR
   --local-tls=off
 ```
 
-**DBeaver / JDBC** · Replace `example-db` with your database name.
+**3. Connect with DBeaver or JDBC** · Replace `example-db` with your database name.
 
 ```text
 jdbc:sqlserver://127.0.0.1:11433;databaseName=example-db;encrypt=false;trustServerCertificate=false;
